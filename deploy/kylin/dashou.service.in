@@ -1,0 +1,20 @@
+[Unit]
+Description=Rodya local coding and document agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@INSTALL_BASE@/current/app
+EnvironmentFile=@ENV_FILE@
+Environment=PATH=@USER_BIN@:@RUNTIME_BIN@:/usr/local/bin:/usr/bin:/bin
+ExecStart=@INSTALL_BASE@/current/runtime/bin/node @INSTALL_BASE@/current/app/core/server.cjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

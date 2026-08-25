@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rodya · 罗佳
+Comment=本地代码与技术文档智能体
+Exec=/usr/bin/dashou open
+Icon=dashou
+Terminal=false
+Categories=Development;

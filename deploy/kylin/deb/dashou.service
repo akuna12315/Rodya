@@ -1,0 +1,20 @@
+[Unit]
+Description=Rodya local coding and document agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dashou/app
+EnvironmentFile=%h/.config/dashou/dashou.env
+Environment=PATH=/opt/dashou/runtime/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/dashou/runtime/bin/node /opt/dashou/app/core/server.cjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Rodya
+Source: https://github.com/akuna12315/Rodya
+
+Files: *
+Copyright: 2026 Rodya contributors
+License: Apache-2.0
+ On Debian systems, the complete text of the Apache License Version 2.0 can
+ be found in /usr/share/common-licenses/Apache-2.0.
+
+Files: opt/dashou/runtime/vendor/node-linux-x64.tar.xz
+Copyright: Node.js contributors
+License: Node.js
+ The bundled Node.js runtime retains the license and third-party notices
+ distributed in its upstream archive and installed application directory.

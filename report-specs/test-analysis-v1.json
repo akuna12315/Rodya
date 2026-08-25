@@ -1,0 +1,109 @@
+{
+  "id": "test-analysis-v1",
+  "version": 2,
+  "name": "通用测试分析报告（详细版）",
+  "description": "依据标准测试报告、测试分析 Skill 和既有成品报告，将任务背景、过程状态、覆盖性、测量数据、专项测试、异常闭环及证据链确定性编排为正式报告。",
+  "templateId": "test-analysis-report-v1",
+  "compiler": "test_analysis_v1",
+  "compatibility": {
+    "acceptsVersion1Facts": true,
+    "missingOptionalDataPolicy": "明确写无本批次数据、未见记录或不适用，不补造内容"
+  },
+  "requiredFields": [
+    "metadata.testObjectId",
+    "metadata.batchId",
+    "metadata.startTime",
+    "metadata.endTime",
+    "metadata.purpose",
+    "references",
+    "analysisMatrix"
+  ],
+  "contentModel": {
+    "metadata": ["reportName", "testObjectId", "testObjectName", "batchId", "dataVersion", "startTime", "endTime", "timeBasis", "timeTolerance", "purpose", "scope", "stage", "location", "environment", "executingOrganization", "reportVersion"],
+    "process": ["initialState", "configuration", "sequence", "dataCollection", "interruptions", "statusDescription", "source"],
+    "governance": ["organization", "qualityControl", "safetyConfidentiality", "documentControl"],
+    "evidenceCollections": ["references", "subsystems", "softwareRecords", "nonconformities", "supplementalTests", "qualityControls", "coverage", "commands", "powerPeriods", "measurements", "specialTests", "groundEquipment", "groundSoftware", "dataQualityIssues", "openIssues", "sectionAnalyses", "analysisMatrix"],
+    "sectionAnalyses": {
+      "purpose": "为确定性表格补充有证据支持的综合分析文字",
+      "fields": ["sectionKey", "summary", "findings", "impact", "recommendations", "source"],
+      "forbiddenSectionKeys": ["6.1"],
+      "reason": "6.1 的统计口径只能来自 analysisMatrix"
+    }
+  },
+  "fixedPhrases": [
+    {
+      "id": "statistics_summary",
+      "section": "6.1",
+      "pattern": "本批次共 N 项：合格 A 项（编号清单）、不合格 B 项（编号清单）……",
+      "source": "analysisMatrix",
+      "required": true
+    },
+    {
+      "id": "evidence_boundary",
+      "section": "1",
+      "pattern": "本报告仅依据已列明且可追溯的测试材料和查询结果形成结论。",
+      "required": true
+    },
+    {
+      "id": "no_batch_data",
+      "pattern": "无本批次数据。",
+      "requiredWhen": "corresponding collection is empty"
+    },
+    {
+      "id": "not_recorded",
+      "pattern": "未见记录。",
+      "requiredWhen": "the subject should exist but evidence was not supplied"
+    },
+    {
+      "id": "not_applicable",
+      "pattern": "不适用。",
+      "requiredWhen": "the item is explicitly not applicable"
+    }
+  ],
+  "sections": [
+    { "key": "1", "title": "概述", "level": 2, "content": ["测试对象与批次", "报告目的和范围", "数据版本和时间口径", "材料边界", "总体统计和重点问题"] },
+    { "key": "2", "title": "引用文件与数据来源", "level": 2, "content": ["标准与任务文件", "结构化测试数据", "过程文档", "Oracle 查询对象与条件"] },
+    { "key": "3", "title": "测试阶段描述", "level": 2, "content": ["阶段与任务定位", "地点和环境", "组织与职责", "执行顺序", "质量、安全和文档控制"] },
+    { "key": "4", "title": "测试状态及测试过程描述", "level": 2 },
+    { "key": "4.1", "title": "测试状态描述", "level": 3, "content": ["初始状态", "测试构型", "执行流程", "采集与中断情况"] },
+    { "key": "4.2", "title": "被测对象各子系统状态", "level": 3, "content": ["子系统状态", "关键现象", "影响", "证据"] },
+    { "key": "4.3", "title": "配套软件状态描述", "level": 3, "content": ["软件名称", "版本", "变更", "运行状态", "证据"] },
+    { "key": "4.4", "title": "不合格品（项）情况说明", "level": 3, "content": ["实测与限值", "触发规则", "事件", "影响", "处置", "闭环状态"] },
+    { "key": "4.5", "title": "补充测试情况说明", "level": 3, "content": ["补测或复测原因", "执行时间", "结果", "与原判定关系"] },
+    { "key": "4.6", "title": "质量保障要素控制措施落实及确认情况说明", "level": 3, "content": ["人员资质", "设备校准", "版本核对", "异常跟踪", "记录归档"] },
+    { "key": "5", "title": "测试项目及指令覆盖性情况", "level": 2 },
+    { "key": "5.1", "title": "测试覆盖性情况检查", "level": 3, "content": ["计划与实际逐项对照", "未覆盖项", "偏离原因", "审批或后续安排"] },
+    { "key": "5.2", "title": "指令覆盖性检查", "level": 3, "content": ["指令与测试项关联", "执行状态", "失败或缺失指令", "替代核查口径"] },
+    { "key": "6", "title": "主要统计及判读情况", "level": 2 },
+    { "key": "6.1", "title": "通电及测试统计", "level": 3, "content": ["唯一固定统计句", "通电时段", "完整判定矩阵", "数据质量问题和待复核项"] },
+    { "key": "6.2", "title": "关键测量数据汇总及分析", "level": 3 },
+    { "key": "6.2.1", "title": "供电子系统测量一致性比对", "level": 4, "category": "power" },
+    { "key": "6.2.2", "title": "数据采集子系统测量一致性比对", "level": 4, "category": "information" },
+    { "key": "6.2.3", "title": "通信子系统测量一致性比对", "level": 4, "category": "communication" },
+    { "key": "6.2.4", "title": "控制子系统测量一致性比对", "level": 4, "category": "control" },
+    { "key": "6.2.5", "title": "功能子系统测量一致性比对", "level": 4, "category": "functional" },
+    { "key": "6.3", "title": "专项测试汇总及分析", "level": 3 },
+    { "key": "6.3.1", "title": "供电专项", "level": 4, "category": "power" },
+    { "key": "6.3.2", "title": "控制专项", "level": 4, "category": "control" },
+    { "key": "6.3.3", "title": "通信专项", "level": 4, "category": "communication" },
+    { "key": "6.3.4", "title": "功能专项", "level": 4, "category": "functional" },
+    { "key": "7", "title": "测试设备及软件运行情况", "level": 2 },
+    { "key": "7.1", "title": "测试设备运行情况", "level": 3, "content": ["设备型号", "校准状态", "运行异常", "影响和处置"] },
+    { "key": "7.2", "title": "测试软件运行情况", "level": 3, "content": ["版本", "运行状态", "异常", "数据完整性影响", "处置"] }
+  ],
+  "tables": [
+    { "id": "reference_register", "title": "引用文件与数据源清单", "source": "references", "columns": ["name", "type", "number", "version", "purpose", "source"] },
+    { "id": "subsystem_status", "title": "被测对象子系统状态", "source": "subsystems", "columns": ["name", "configuration", "status", "description", "impact", "source"] },
+    { "id": "nonconformities", "title": "不合格项及处置明细", "source": "nonconformities", "columns": ["id", "item", "measuredValue", "limit", "rule", "eventId", "impact", "disposition", "closureStatus", "source"] },
+    { "id": "coverage", "title": "测试项目覆盖性", "source": "coverage", "columns": ["id", "item", "planned", "executed", "status", "reason", "followUp", "source"] },
+    { "id": "command_coverage", "title": "指令覆盖性", "source": "commands", "columns": ["id", "purpose", "status", "testId", "executedAt", "result", "source"] },
+    { "id": "power_periods", "title": "通电时段", "source": "powerPeriods", "columns": ["start", "end", "duration", "configuration", "anomaly", "source"] },
+    { "id": "test_summary", "title": "测试判定矩阵", "source": "analysisMatrix", "columns": ["id", "item", "measuredValue", "limits", "unit", "judgement", "eventId", "note", "source"] },
+    { "id": "measurements", "title": "关键测量数据汇总", "source": "measurements", "columns": ["subsystem", "name", "minimum", "maximum", "average", "limits", "unit", "sampleCount", "judgement", "finding", "source"] },
+    { "id": "special_tests", "title": "专项测试汇总", "source": "specialTests", "columns": ["subsystem", "id", "name", "condition", "result", "requirement", "conclusion", "source"] },
+    { "id": "ground_equipment", "title": "测试设备运行状态", "source": "groundEquipment", "columns": ["name", "model", "assetId", "calibrationValidUntil", "calibrationStatus", "status", "anomaly", "impact", "disposition", "source"] },
+    { "id": "ground_software", "title": "测试软件运行状态", "source": "groundSoftware", "columns": ["name", "version", "status", "anomaly", "dataImpact", "disposition", "source"] },
+    { "id": "data_quality", "title": "数据质量问题", "source": "dataQualityIssues", "columns": ["id", "type", "description", "affectedRecords", "impact", "disposition", "status", "source"] },
+    { "id": "open_issues", "title": "待复核与后续事项", "source": "openIssues", "columns": ["id", "description", "reason", "owner", "dueDate", "status", "source"] }
+  ]
+}

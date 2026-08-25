@@ -1,0 +1,97 @@
+{
+  "specVersion": 1,
+  "id": "batweb",
+  "label": "电池测试平台（BatWeb）",
+  "description": "读取实验数据目录、统计信息和有限数据记录；不启动仿真、不修改参数、不写入数据库。",
+  "transport": {
+    "type": "http-json",
+    "timeoutMs": 10000,
+    "maxResponseBytes": 262144,
+    "maxConcurrency": 2,
+    "minIntervalMs": 150
+  },
+  "auth": {
+    "type": "access-token-header",
+    "header": "AccessToken",
+    "required": true
+  },
+  "testTool": "batweb_experiment_stats",
+  "tools": [
+    {
+      "name": "batweb_experiment_stats",
+      "description": "读取电池测试平台的实验文件数、记录数、温度与工况分布。只读且响应有大小上限。",
+      "mode": "bounded_request",
+      "method": "GET",
+      "path": "/api/experiment/stats/",
+      "risk": "medium",
+      "parallelSafe": false,
+      "schema": { "type": "object", "properties": {}, "required": [] },
+      "query": {}
+    },
+    {
+      "name": "batweb_filter_options",
+      "description": "读取电池测试平台现有的实验温度和工况筛选值。",
+      "mode": "bounded_request",
+      "method": "GET",
+      "path": "/api/experiment/filter-options/",
+      "risk": "low",
+      "parallelSafe": false,
+      "schema": { "type": "object", "properties": {}, "required": [] },
+      "query": {}
+    },
+    {
+      "name": "batweb_list_experiment_files",
+      "description": "分页查询电池实验文件元数据，可按温度、工况和文件标识筛选；每次最多返回 50 条。",
+      "mode": "bounded_request",
+      "method": "GET",
+      "path": "/api/experiment/files/",
+      "risk": "medium",
+      "parallelSafe": true,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "page": { "type": "integer", "minimum": 1, "maximum": 100000 },
+          "pageSize": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "temperature": { "type": "number", "minimum": -100, "maximum": 200 },
+          "mode": { "type": "string", "maxLength": 100 },
+          "dataFileId": { "type": "string", "maxLength": 160 }
+        },
+        "required": []
+      },
+      "query": {
+        "page": { "source": "page", "default": 1 },
+        "page_size": { "source": "pageSize", "default": 20 },
+        "temperature": { "source": "temperature" },
+        "mode": { "source": "mode" },
+        "data_file_id": { "source": "dataFileId" }
+      }
+    },
+    {
+      "name": "batweb_list_experiment_records",
+      "description": "分页读取电池实验测量记录，可按温度、工况和文件标识筛选；每次最多返回 50 个数据点。",
+      "mode": "bounded_request",
+      "method": "GET",
+      "path": "/api/experiment/data/",
+      "risk": "medium",
+      "parallelSafe": true,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "page": { "type": "integer", "minimum": 1, "maximum": 100000 },
+          "pageSize": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "temperature": { "type": "number", "minimum": -100, "maximum": 200 },
+          "mode": { "type": "string", "maxLength": 100 },
+          "dataFileId": { "type": "string", "maxLength": 160 }
+        },
+        "required": []
+      },
+      "query": {
+        "page": { "source": "page", "default": 1 },
+        "page_size": { "source": "pageSize", "default": 20 },
+        "temperature": { "source": "temperature" },
+        "mode": { "source": "mode" },
+        "data_file_id": { "source": "dataFileId" }
+      }
+    }
+  ]
+}

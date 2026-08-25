@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALL_ROOT=/opt/dashou
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dashou"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/dashou"
+ENV_FILE="$CONFIG_DIR/dashou.env"
+VERSION_FILE="$DATA_DIR/package-version"
+LEGACY_UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/dashou.service"
+ACTION="${1:-open}"
+
+initialize_user() {
+  umask 077
+  mkdir -p "$CONFIG_DIR" "$DATA_DIR"
+  chmod 0700 "$DATA_DIR"
+  if [[ ! -f "$ENV_FILE" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      SESSION_TOKEN="$(openssl rand -hex 32)"
+    else
+      SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    fi
+    cat > "$ENV_FILE" <<EOF
+DASHOU_PORT=3210
+DASHOU_NO_OPEN=1
+DASHOU_DATA_DIR=$DATA_DIR
+DASHOU_SESSION_TOKEN=$SESSION_TOKEN
+DASHOU_SHELL=/bin/bash
+DASHOU_LLM_BASE_URL=
+DASHOU_LLM_API_KEY=
+DASHOU_LLM_MODEL=
+EOF
+  fi
+  chmod 0600 "$ENV_FILE"
+
+  if [[ -f "$LEGACY_UNIT" ]] && grep -q '/.local/opt/dashou/' "$LEGACY_UNIT"; then
+    systemctl --user disable --now dashou.service >/dev/null 2>&1 || true
+    rm -f "$LEGACY_UNIT"
+  fi
+}
+
+initialize_user
+export DASHOU_INSTALL_ROOT="$INSTALL_ROOT"
+export PATH="$INSTALL_ROOT/runtime/bin:$PATH"
+
+case "$ACTION" in
+  open|start|restart|doctor|acceptance)
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+      systemctl --user daemon-reload
+      CURRENT_VERSION="$(cat "$INSTALL_ROOT/VERSION" 2>/dev/null || true)-$(cat "$INSTALL_ROOT/BUILD_ID" 2>/dev/null || true)"
+      INSTALLED_VERSION="$(cat "$VERSION_FILE" 2>/dev/null || true)"
+      if [[ "$CURRENT_VERSION" != "$INSTALLED_VERSION" ]]; then
+        systemctl --user enable dashou.service >/dev/null
+        systemctl --user restart dashou.service
+        printf '%s\n' "$CURRENT_VERSION" > "$VERSION_FILE"
+      else
+        systemctl --user enable --now dashou.service >/dev/null
+      fi
+    else
+      "$INSTALL_ROOT/bin/dashouctl" start
+    fi
+    ;;
+esac
+
+exec "$INSTALL_ROOT/bin/dashouctl" "$@"

@@ -1,0 +1,100 @@
+{
+  "metadata": {
+    "reportName": "测试设备 A-07 综合测试分析报告",
+    "testObjectId": "EQ-A07",
+    "testObjectName": "测试设备 A-07",
+    "batchId": "BAT-2026-08-01",
+    "dataVersion": "2026-08-10-R1",
+    "startTime": "2026-08-10 08:30:00 +08:00",
+    "endTime": "2026-08-10 18:20:00 +08:00",
+    "timeBasis": "北京时间（UTC+08:00）",
+    "timeTolerance": "±60 s",
+    "purpose": "核验供电、控制和通信链路在综合测试阶段的功能状态，并对异常记录进行交叉验证。",
+    "scope": "综合测试任务书、测试结果主表、测量事件记录、设备校准记录及本批次只读数据库查询结果。",
+    "stage": "系统综合测试阶段",
+    "location": "综合测试大厅 2 号工位",
+    "environment": "温度 23.4～24.1 ℃，相对湿度 42%～46%；环境数据来自环境记录表。",
+    "executingOrganization": "综合测试中心",
+    "reportVersion": "V1.0"
+  },
+  "references": [
+    { "name": "综合测试任务书", "type": "任务文件", "number": "RW-A07-0810", "version": "V2.1", "purpose": "规定项目、时窗和判定依据", "source": "materials/综合测试任务书.docx，表2" },
+    { "name": "测试结果主表", "type": "Excel", "version": "2026-08-10-R1", "purpose": "测试结果和判定矩阵主数据源", "source": "data/test-results.xlsx，结果汇总!2:8" },
+    { "name": "测量事件记录", "type": "XML", "version": "导出批次0810", "purpose": "异常事件交叉核验", "source": "data/test-events.xml，/events/event[1:4]" }
+  ],
+  "process": {
+    "initialState": { "description": "测试开始前，被测设备处于标准测试构型，各子系统完成自检，外接稳压电源和数据采集前端连接正常。", "source": "materials/测试过程记录.docx，第2节" },
+    "configuration": { "description": "采用外接稳压电源供电、通信主链路接入和综合测试平台统一采集的测试构型。", "source": "materials/综合测试任务书.docx，图2" },
+    "sequence": { "description": "按供电、控制、通信链路的顺序执行；T-003异常后完成问题登记和复测。", "source": "materials/测试过程记录.docx，第3～5节" },
+    "dataCollection": { "description": "结构化结果写入测试结果主表，连续测量数据按1 s周期采集，异常事件另行编号登记。", "source": "materials/数据与记录管理实施细则.docx，第4条" },
+    "interruptions": { "description": "午间按计划断电1次；未见非计划中断。", "source": "data/power-events.csv!2:5" }
+  },
+  "governance": {
+    "organization": { "description": "测试负责人组织执行，质量人员见证关键项目，数据管理员负责当日归档。", "source": "materials/综合测试任务书.docx，表1" },
+    "qualityControl": { "description": "原始记录当日填写和复核，异常在2小时内登记并进入问题单闭环。", "source": "materials/质量评审与问题跟踪.docx，第2节" },
+    "safetyConfidentiality": { "description": "测试区域按受控区域管理，报告不得包含数据库口令和连接凭据。", "source": "materials/现场管理制度汇编.docx，第6章" },
+    "documentControl": { "description": "本批次数据版本为2026-08-10-R1，修订记录和导出文件统一归档。", "source": "materials/数据与记录管理实施细则.docx，第5条" }
+  },
+  "subsystems": [
+    { "name": "供电子系统", "configuration": "外接稳压电源供电", "status": "基本正常", "description": "母线电压稳定，存在一次瞬时欠压事件并已列入异常项。", "impact": "T-003判定不合格，其余供电项目未见影响", "source": "data/measurements.xlsx，母线电压!2:361" },
+    { "name": "控制子系统", "configuration": "闭环测试构型", "status": "正常", "description": "控制精度与执行机构响应满足测试细则。", "impact": "未见影响", "source": "data/test-results.xlsx，结果汇总!4:5" },
+    { "name": "通信子系统", "configuration": "主链路接入", "status": "正常", "description": "双向链路和数据帧连续性满足要求。", "impact": "未见影响", "source": "data/test-results.xlsx，结果汇总!6:7" }
+  ],
+  "software": { "changed": false },
+  "nonconformities": [
+    { "id": "T-003", "item": "母线电压稳定性", "measuredValue": "27.4 V", "limit": "28.0～30.5 V", "judgement": "不合格", "rule": "最低值不得低于28.0 V", "eventId": "EVT-017", "impact": "影响该测试项合格判定，未发现其他测试项数据失真", "disposition": "检查电源连接后复测", "closureStatus": "复测通过，原始判定保留", "source": "data/test-results.xlsx，结果汇总!4；事件 EVT-017" }
+  ],
+  "supplementalTests": [
+    { "id": "R-T-003", "description": "母线电压稳定性复测", "reason": "T-003首次测试最低值低于下限", "executedAt": "2026-08-10 16:10:00 +08:00", "result": "复测最低值28.6 V，满足限值", "effectOnJudgement": "复测结果单列，不覆盖T-003原始不合格判定", "source": "data/test-results-supplement.xlsx，复测!2" }
+  ],
+  "qualityAssurance": { "applicable": true, "description": "测试前完成设备校准状态、人员资质和软件版本核对；异常事件按问题单QA-0810-03跟踪。" },
+  "qualityControls": [
+    { "item": "人员资质", "requirement": "关键岗位资质在有效期内", "implementation": "执行前完成名单和资质核验", "result": "符合", "source": "materials/批次技术交底记录.docx，表1" },
+    { "item": "设备校准", "requirement": "计量设备在校准有效期内", "implementation": "逐台核对校准证书", "result": "符合", "source": "materials/设备与校准记录.docx，表1" },
+    { "item": "异常跟踪", "requirement": "异常形成唯一问题单", "implementation": "EVT-017关联QA-0810-03", "result": "已落实", "source": "materials/质量评审与问题跟踪.docx，表2" }
+  ],
+  "coverage": [
+    { "id": "T-001", "item": "母线额定电压", "planned": "计划", "executed": "已执行", "status": "已覆盖", "source": "materials/批次计划.docx，表3；data/test-results.xlsx!2" },
+    { "id": "T-002", "item": "执行机构定位精度", "planned": "计划", "executed": "已执行", "status": "已覆盖", "source": "materials/批次计划.docx，表3；data/test-results.xlsx!3" },
+    { "id": "T-003", "item": "母线电压稳定性", "planned": "计划", "executed": "已执行并复测", "status": "已覆盖", "reason": "首次测试不合格后实施复测", "followUp": "保留原判定并跟踪问题单", "source": "materials/批次计划.docx，表3；data/test-results.xlsx!4" },
+    { "id": "T-004", "item": "备用链路测试", "planned": "计划", "executed": "无原始记录", "status": "未覆盖", "reason": "结果文件中未检出记录", "followUp": "由测试负责人确认是否补测", "source": "materials/批次计划.docx，表3；结果文件中未检出T-004" }
+  ],
+  "commands": [
+    { "id": "CMD-21", "purpose": "控制响应测试", "status": "执行成功", "testId": "T-002", "executedAt": "2026-08-10 10:22:18 +08:00", "result": "返回码0，测量响应正常", "source": "data/command-log.csv!18" }
+  ],
+  "powerPeriods": [
+    { "start": "2026-08-10 08:42", "end": "2026-08-10 12:05", "duration": "3 h 23 min", "configuration": "地面稳压电源供电", "anomaly": "T-003瞬时欠压", "source": "data/power-events.csv!2:3" },
+    { "start": "2026-08-10 13:20", "end": "2026-08-10 18:08", "duration": "4 h 48 min", "configuration": "地面稳压电源供电", "anomaly": "无", "source": "data/power-events.csv!4:5" }
+  ],
+  "measurements": [
+    { "subsystem": "power", "name": "母线电压", "minimum": 27.4, "maximum": 29.8, "average": 29.1, "lowerLimit": 28.0, "upperLimit": 30.5, "unit": "V", "sampleCount": 360, "judgement": "不合格", "finding": "出现一次低于下限的瞬时值，与EVT-017一致", "source": "data/measurements.xlsx，母线电压!2:361" },
+    { "subsystem": "power", "name": "电池温度", "minimum": 18.6, "maximum": 24.3, "average": 21.8, "lowerLimit": 0, "upperLimit": 45, "unit": "℃", "sampleCount": 360, "judgement": "合格", "finding": "全时段处于规定范围", "source": "data/measurements.xlsx，温度!2:361" }
+  ],
+  "specialTests": [
+    { "subsystem": "communication", "id": "SP-01", "name": "通信链路切换", "condition": "主链路正常通信后发起主备切换", "result": "主备链路切换时间1.8 s", "requirement": "切换时间不大于2.0 s", "conclusion": "满足要求", "source": "data/test-results.xlsx，专项!2" }
+  ],
+  "groundEquipment": [
+    { "name": "直流稳压电源", "model": "DP-500", "assetId": "EQ-PWR-02", "calibrationValidUntil": "2027-03-31", "calibrationStatus": "有效", "status": "运行正常", "anomaly": "未见设备故障", "impact": "未见设备原因导致的数据无效", "disposition": "按计划维护", "source": "materials/设备与校准记录.docx，表1" },
+    { "name": "数据采集前端", "model": "DAQ-4", "assetId": "EQ-DAQ-04", "calibrationValidUntil": "2027-01-15", "calibrationStatus": "有效", "status": "运行正常", "anomaly": "未见异常", "impact": "无", "disposition": "无需处置", "source": "materials/设备与校准记录.docx，表1" }
+  ],
+  "groundSoftware": [
+    { "name": "综合测试平台", "version": "4.6.2", "status": "运行正常", "anomaly": "未见崩溃或数据丢帧记录", "dataImpact": "未发现", "disposition": "无需处置", "source": "materials/测试过程记录.docx，第5节" }
+  ],
+  "dataQualityIssues": [
+    { "id": "DQ-001", "type": "记录缺失", "description": "计划项目T-004在结果文件中无原始记录", "affectedRecords": "T-004", "impact": "不能判定测试结果", "disposition": "请求测试负责人确认并决定是否补测", "status": "待处理", "source": "materials/批次计划.docx，表3；结果文件检索记录" }
+  ],
+  "openIssues": [
+    { "id": "OPEN-001", "description": "确认T-004是否实施补测", "reason": "计划中存在但无原始记录", "owner": "测试负责人", "dueDate": "待确定", "status": "待复核", "source": "materials/批次计划.docx，表3；结果文件检索记录" }
+  ],
+  "sectionAnalyses": [
+    { "sectionKey": "6.2.1", "summary": "供电测量数据整体连续，电池温度稳定，但母线电压存在一次可追溯的瞬时欠压。", "findings": "母线电压最低值27.4 V低于28.0 V下限，时间和事件EVT-017一致；其余359个采样点及电池温度未见超限。", "impact": "该异常支持T-003不合格判定，但现有证据不足以认定整个供电子系统持续失效。", "recommendations": "保留原始不合格判定，结合复测记录跟踪QA-0810-03，不以复测结果覆盖首次测试事实。", "source": "data/measurements.xlsx，母线电压!2:361；事件EVT-017；data/test-results-supplement.xlsx，复测!2" },
+    { "sectionKey": "6.3.3", "summary": "通信主备链路切换专项完成，切换时间满足任务书要求。", "findings": "实测切换时间1.8 s，较2.0 s上限留有0.2 s余量，未见数据帧丢失事件。", "impact": "现有证据支持本批次通信链路切换功能满足要求。", "recommendations": "后续批次沿用相同采样口径，并保留原始指令日志。", "source": "data/test-results.xlsx，专项!2；data/command-log.csv!18" },
+    { "sectionKey": "7.1", "summary": "两台关键测试设备均在校准有效期内，过程记录未见设备故障。", "findings": "T-003异常经现有材料未定位为直流稳压电源设备故障。", "impact": "不应在缺少维修或故障证据的情况下将瞬时欠压归因于测试设备。", "recommendations": "继续按计划维护，并在后续复现异常时同步保存设备输出侧独立测量记录。", "source": "materials/设备与校准记录.docx，表1；materials/测试过程记录.docx，第5节" }
+  ],
+  "analysisMatrix": [
+    { "id": "T-001", "item": "母线额定电压", "measuredValue": 29.2, "lowerLimit": 28.0, "upperLimit": 30.5, "unit": "V", "judgement": "合格", "source": "data/test-results.xlsx，结果汇总!2" },
+    { "id": "T-002", "item": "执行机构定位精度", "measuredValue": 0.42, "upperLimit": 0.5, "unit": "°", "judgement": "合格", "source": "data/test-results.xlsx，结果汇总!3" },
+    { "id": "T-003", "item": "母线电压稳定性", "measuredValue": 27.4, "lowerLimit": 28.0, "upperLimit": 30.5, "unit": "V", "judgement": "不合格", "eventId": "EVT-017", "note": "复测结果单列，不覆盖原始判定", "source": "data/test-results.xlsx，结果汇总!4；事件EVT-017" },
+    { "id": "T-004", "item": "备用链路测试", "judgement": "数据缺失", "note": "计划中存在，结果文件未检出", "source": "materials/批次计划.docx，表3；结果文件中未检出T-004" }
+  ]
+}

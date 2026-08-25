@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${DASHOU_INSTALL_ROOT:-}" ]]; then
+  INSTALL_BASE="$DASHOU_INSTALL_ROOT"
+  CURRENT_LINK="$DASHOU_INSTALL_ROOT"
+elif [[ "$(basename "$SELF_DIR")" == "current" ]]; then
+  INSTALL_BASE="$(dirname "$SELF_DIR")"
+  CURRENT_LINK="$INSTALL_BASE/current"
+else
+  INSTALL_BASE="$(cd "$SELF_DIR/../.." && pwd)"
+  CURRENT_LINK="$INSTALL_BASE/current"
+fi
+ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/dashou/dashou.env"
+PID_FILE="${XDG_RUNTIME_DIR:-/tmp}/dashou-${UID}.pid"
+FALLBACK_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/dashou/core.log"
+
+[[ -f "$ENV_FILE" ]] || { echo "找不到配置文件：$ENV_FILE" >&2; exit 1; }
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+PORT="${DASHOU_PORT:-3210}"
+export PATH="$CURRENT_LINK/runtime/bin:$PATH"
+
+has_user_systemd() {
+  command -v systemctl >/dev/null 2>&1 &&
+    systemctl --user show-environment >/dev/null 2>&1
+}
+
+fallback_start() {
+  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    echo "罗佳已在运行。"
+    return
+  fi
+  mkdir -p "$(dirname "$FALLBACK_LOG")"
+  nohup "$CURRENT_LINK/runtime/bin/node" "$CURRENT_LINK/app/core/server.cjs" \
+    >>"$FALLBACK_LOG" 2>&1 &
+  echo "$!" > "$PID_FILE"
+}
+
+fallback_stop() {
+  if [[ -f "$PID_FILE" ]]; then
+    PID="$(cat "$PID_FILE")"
+    kill "$PID" 2>/dev/null || true
+    for _ in {1..50}; do
+      kill -0 "$PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    rm -f "$PID_FILE"
+  fi
+}
+
+case "${1:-open}" in
+  start)
+    if has_user_systemd; then systemctl --user start dashou.service; else fallback_start; fi
+    ;;
+  stop)
+    if has_user_systemd; then systemctl --user stop dashou.service; else fallback_stop; fi
+    ;;
+  restart)
+    if has_user_systemd; then systemctl --user restart dashou.service; else fallback_stop; fallback_start; fi
+    ;;
+  status)
+    if has_user_systemd; then
+      systemctl --user --no-pager status dashou.service
+    elif [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      echo "罗佳正在运行，PID $(cat "$PID_FILE")。"
+    else
+      echo "罗佳未运行。"
+      exit 3
+    fi
+    ;;
+  logs)
+    if has_user_systemd; then journalctl --user -u dashou.service -f; else tail -f "$FALLBACK_LOG"; fi
+    ;;
+  open)
+    URL="http://127.0.0.1:${PORT}/?session=${DASHOU_SESSION_TOKEN}"
+    if command -v xdg-open >/dev/null 2>&1; then
+      xdg-open "$URL" >/dev/null 2>&1 &
+    else
+      echo "$URL"
+    fi
+    ;;
+  doctor)
+    exec "$CURRENT_LINK/doctor.sh"
+    ;;
+  acceptance)
+    exec "$CURRENT_LINK/acceptance-test.sh"
+    ;;
+  *)
+    echo "用法：dashou {start|stop|restart|status|logs|open|doctor|acceptance}" >&2
+    exit 2
+    ;;
+esac

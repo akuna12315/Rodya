@@ -1,0 +1,76 @@
+#define MyAppName "Rodya · 罗佳"
+#define MyAppVersion "@VERSION@"
+#define MyAppPublisher "Rodya Development Team"
+
+[Setup]
+AppId={{C61FDF4A-3F74-4C49-9B33-0DAA889BC34E}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={localappdata}\Programs\Dashou
+DefaultGroupName=Rodya · 罗佳
+DisableProgramGroupPage=yes
+PrivilegesRequired=@PRIVILEGES_REQUIRED@
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=@OUTPUT_DIR@
+OutputBaseFilename=@OUTPUT_NAME@
+Compression=lzma2/ultra64
+SolidCompression=yes
+SetupIconFile=@ICON_FILE@
+LicenseFile=@STAGING_DIR@\app\LICENSE
+UninstallDisplayIcon={app}\dashou.ico
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+VersionInfoVersion=@NUMERIC_VERSION@
+VersionInfoDescription=Rodya · 罗佳 Coding Agent 安装程序
+VersionInfoProductName=Rodya · 罗佳
+VersionInfoProductVersion=@NUMERIC_VERSION@
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
+Name: "autorun"; Description: "登录 Windows 时自动启动罗佳"; GroupDescription: "启动选项："; Flags: checkedonce
+
+[Files]
+Source: "@STAGING_DIR@\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: files; Name: "{app}\dashou.cmd"
+Type: files; Name: "{app}\dashouctl.cjs"
+Type: files; Name: "{app}\dashou-open.vbs"
+Type: files; Name: "{app}\dashou-start.vbs"
+Type: files; Name: "{app}\MANIFEST.json"
+
+[Icons]
+Name: "{group}\Rodya · 罗佳"; Filename: "{sys}\wscript.exe"; Parameters: "//B ""{app}\dashou-open.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\dashou.ico"
+Name: "{group}\罗佳日志"; Filename: "{app}\dashou.cmd"; Parameters: "logs"; WorkingDir: "{app}"; IconFilename: "{app}\dashou.ico"
+Name: "{autodesktop}\Rodya · 罗佳"; Filename: "{sys}\wscript.exe"; Parameters: "//B ""{app}\dashou-open.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\dashou.ico"; Tasks: desktopicon
+Name: "{userstartup}\罗佳后台服务"; Filename: "{sys}\wscript.exe"; Parameters: "//B ""{app}\dashou-start.vbs"""; WorkingDir: "{app}"; Tasks: autorun
+
+[Run]
+@WIN7_UCRT_RUN@
+Filename: "{sys}\wscript.exe"; Parameters: "//B ""{app}\dashou-open.vbs"""; Description: "启动 Rodya · 罗佳"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\dashou.cmd"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopDashou"
+
+[Code]
+function NeedsWin7Ucrt(): Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{sys}\api-ms-win-crt-runtime-l1-1-0.dll'));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if (CurStep = ssInstall) and FileExists(ExpandConstant('{app}\dashou.cmd')) then
+  begin
+    if (not Exec(ExpandConstant('{app}\dashou.cmd'), 'stop', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+      RaiseException('无法停止正在运行的罗佳。为避免损坏安装，请关闭程序后重试。');
+  end;
+end;

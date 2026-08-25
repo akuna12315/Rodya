@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -e
+
+INSTALL_ROOT=/opt/dashou
+rm -rf "$INSTALL_ROOT/runtime"
+mkdir -p "$INSTALL_ROOT/runtime"
+tar -xJf "$INSTALL_ROOT/vendor/node-linux-x64.tar.xz" \
+  -C "$INSTALL_ROOT/runtime" --strip-components=1
+chmod 0755 "$INSTALL_ROOT/runtime/bin/node" \
+  "$INSTALL_ROOT/bin/dashouctl" \
+  "$INSTALL_ROOT/bin/doctor.sh" \
+  "$INSTALL_ROOT/bin/acceptance-test.sh" \
+  /usr/bin/dashou
+
+PYTHON_VERSION="$(python3 -c 'import platform; print(platform.python_version())')"
+if [[ "$PYTHON_VERSION" != 3.8.* ]]; then
+  echo "罗佳 DOCX 离线依赖要求 Python 3.8，当前为 $PYTHON_VERSION。" >&2
+  exit 1
+fi
+rm -rf "$INSTALL_ROOT/python-packages"
+mkdir -p "$INSTALL_ROOT/python-packages"
+command -v unzip >/dev/null 2>&1 || {
+  echo "罗佳 DOCX 离线依赖安装需要 unzip。" >&2
+  exit 1
+}
+shopt -s nullglob
+wheels=("$INSTALL_ROOT"/vendor/python-wheels/*.whl)
+(( ${#wheels[@]} > 0 )) || {
+  echo "安装包中没有 Python wheels。" >&2
+  exit 1
+}
+for wheel in "${wheels[@]}"; do
+  unzip -q -o "$wheel" -d "$INSTALL_ROOT/python-packages"
+done
+shopt -u nullglob
+
+mark_kysec_original() {
+  local target="$1"
+  local label
+  target="$(readlink -f "$target")"
+  if ! kysec_set -n exectl -v original "$target" >/dev/null 2>&1; then
+    echo "KYSEC 无法授权罗佳文件：$target" >&2
+    return 1
+  fi
+  if command -v kysec_get >/dev/null 2>&1; then
+    label="$(kysec_get -n exectl "$target" 2>/dev/null | awk -F': ' 'END {print $2}')"
+    case "$label" in
+      original|trusted|verified) ;;
+      *) echo "KYSEC 标签验证失败：$target（${label:-未知}）" >&2; return 1 ;;
+    esac
+  fi
+}
+
+if command -v getstatus >/dev/null 2>&1 && getstatus 2>/dev/null | grep -q 'KySec status: enabled'; then
+  command -v kysec_set >/dev/null 2>&1 || {
+    echo "KYSEC 已启用，但系统没有 kysec_set，无法安全安装罗佳。" >&2
+    exit 1
+  }
+  for target in \
+    "$INSTALL_ROOT/runtime/bin/node" \
+    "$INSTALL_ROOT/runtime/bin/npm" \
+    "$INSTALL_ROOT/runtime/bin/npx" \
+    "$INSTALL_ROOT/runtime/bin/corepack" \
+    "$INSTALL_ROOT/bin/dashouctl" \
+    "$INSTALL_ROOT/bin/doctor.sh" \
+    "$INSTALL_ROOT/bin/acceptance-test.sh" \
+    "$INSTALL_ROOT/app/services/docx_exporter.pyc" \
+    "$INSTALL_ROOT/app/services/docx_reader.pyc" \
+    /usr/bin/dashou; do
+    [[ -e "$target" ]] || continue
+    mark_kysec_original "$target"
+  done
+  while IFS= read -r -d '' module; do
+    mark_kysec_original "$module"
+  done < <(find "$INSTALL_ROOT/python-packages" -type f -name '*.so' -print0)
+fi
+PYTHONPATH="$INSTALL_ROOT/python-packages" python3 -c \
+  'import docx, lxml; assert docx.__version__ == "1.1.2"; assert lxml.__version__ == "6.1.1"'
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+command -v update-desktop-database >/dev/null 2>&1 &&
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+exit 0
