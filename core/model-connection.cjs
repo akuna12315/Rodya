@@ -6,6 +6,7 @@ function normalizeAuthMode(value) {
 
 function modelEndpoint(settings = {}) {
   const baseUrl = String(settings.baseUrl || '').trim().replace(/\/+$/, '')
+  if (/\/chat\/completions$/i.test(baseUrl)) return baseUrl
   return `${baseUrl}/chat/completions`
 }
 

@@ -11,6 +11,7 @@
 
     <nav class="workbench-tabs">
       <button :class="{ active: tab === 'files' }" @click="tab = 'files'">Markdown</button>
+      <button :class="{ active: tab === 'graph' }" @click="openGraphTab">证据图</button>
       <button :class="{ active: tab === 'artifact' }" :disabled="!artifact" @click="tab = 'artifact'">
         数据页面<span v-if="artifact">1</span>
       </button>
@@ -52,6 +53,20 @@
       </div>
     </section>
 
+    <section v-else-if="tab === 'graph'" class="workbench-body graph-workbench">
+      <div class="graph-load-controls">
+        <select v-model="graphRootId" aria-label="证据图所在目录">
+          <option v-for="root in readableRoots" :key="root.id" :value="root.id">{{ root.label }}</option>
+        </select>
+        <input v-model="graphPath" aria-label="证据图文件路径" placeholder=".rodya/evidence-graph.json" @keydown.enter="loadGraph" />
+        <button type="button" :disabled="loadingGraph" @click="loadGraph">{{ loadingGraph ? "读取中" : "加载" }}</button>
+      </div>
+      <EvidenceGraphView v-if="graphData" :graph="graphData" />
+      <div v-else class="workbench-placeholder">
+        <span>{{ graphError || "构建证据图后，可以在这里动态查看节点、关系和来源。" }}</span>
+      </div>
+    </section>
+
     <section v-else class="workbench-body artifact-workbench">
       <template v-if="artifact">
         <header class="artifact-header">
@@ -89,6 +104,7 @@ import { computed, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import MarkdownRenderer from "./MarkdownRenderer.vue";
 import SafeHtmlArtifact from "./SafeHtmlArtifact.vue";
+import EvidenceGraphView from "./EvidenceGraphView.vue";
 
 const props = defineProps({
   roots: { type: Array, default: () => [] },
@@ -108,6 +124,11 @@ const activePath = ref("");
 const markdownContent = ref("");
 const loadingFiles = ref(false);
 const loadingFile = ref(false);
+const graphPath = ref(".rodya/evidence-graph.json");
+const graphRootId = ref(props.projectRootId);
+const graphData = ref(null);
+const graphError = ref("");
+const loadingGraph = ref(false);
 
 const readableRoots = computed(() => props.roots.filter((root) => (
   root.permissions?.includes("read")
@@ -186,6 +207,39 @@ async function openFile(path) {
   }
 }
 
+function openGraphTab() {
+  tab.value = "graph";
+  if (!graphData.value && !loadingGraph.value) loadGraph();
+}
+
+async function loadGraph() {
+  const path = graphPath.value.trim();
+  if (!graphRootId.value || !path) return;
+  loadingGraph.value = true;
+  graphError.value = "";
+  try {
+    let offset = 0;
+    let content = "";
+    do {
+      const page = await props.request("/api/v1/workspace/read-file", {
+        method: "POST",
+        body: { rootId: graphRootId.value, path, offset, maxChars: 8_000 },
+      });
+      content += page.content || "";
+      offset = page.nextOffset;
+      if (content.length > 2_000_000) throw new Error("证据图超过 2 MB 工作台预览上限");
+    } while (offset !== null && offset !== undefined);
+    const parsed = JSON.parse(content);
+    if (!Array.isArray(parsed?.nodes) || !Array.isArray(parsed?.edges)) throw new Error("文件不是有效的 Evidence Graph");
+    graphData.value = parsed;
+  } catch (error) {
+    graphData.value = null;
+    graphError.value = error.message || "无法读取证据图";
+  } finally {
+    loadingGraph.value = false;
+  }
+}
+
 function scalar(value) {
   return value === null || ["string", "number", "boolean"].includes(typeof value);
 }
@@ -240,14 +294,27 @@ watch(() => props.projectRootId, (rootId) => {
   fileQuery.value = "";
   loadingFiles.value = false;
   loadingFile.value = false;
+  graphData.value = null;
+  graphError.value = "";
+  graphPath.value = ".rodya/evidence-graph.json";
+  graphRootId.value = rootId;
   if (selectedRootId.value) loadFiles();
 }, { immediate: true });
 watch(readableRoots, (roots) => {
   if (roots.some((root) => root.id === selectedRootId.value)) return;
   selectedRootId.value = roots.find((root) => root.id === props.projectRootId)?.id || roots[0]?.id || "";
   if (selectedRootId.value) loadFiles();
+  if (!roots.some((root) => root.id === graphRootId.value)) graphRootId.value = props.projectRootId || roots[0]?.id || "";
 }, { flush: "post" });
-watch(() => props.artifact, (artifact) => { if (artifact) tab.value = "artifact"; }, { immediate: true });
+watch(() => props.artifact, (artifact) => {
+  if (!artifact) return;
+  if (artifact.toolName?.startsWith("evidence_graph_") && artifact.data?.graphPath) {
+    graphPath.value = artifact.data.graphPath;
+    graphRootId.value = props.projectRootId;
+    tab.value = "graph";
+    loadGraph();
+  } else tab.value = "artifact";
+}, { immediate: true });
 </script>
 
 <style scoped>
@@ -269,6 +336,7 @@ watch(() => props.artifact, (artifact) => { if (artifact) tab.value = "artifact"
 .workbench-file-list { overflow: auto; padding: 8px; border-right: 1px solid #e8e8e5; }.workbench-file-list button { display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }.workbench-file-list button.active { background: #e5e9e5; }.workbench-file-list strong,.workbench-file-list small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.workbench-file-list strong { font-size: 11px; }.workbench-file-list small,.workbench-file-list p { margin-top: 2px; color: #999; font-size: 9px; }
 .workbench-preview { min-width: 0; overflow: auto; padding: 0 18px 30px; background: #fff; }.workbench-preview-title { position: sticky; z-index: 1; top: 0; margin: 0 -18px 18px; padding: 10px 14px; border-bottom: 1px solid #eee; background: rgba(255,255,255,.96); }.workbench-preview-title strong,.workbench-preview-title small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.workbench-preview-title strong { font-size: 12px; }.workbench-preview-title small { margin-top: 2px; color: #999; font-size: 9px; }
 .workbench-placeholder { display: grid; min-height: 240px; place-items: center; padding: 24px; color: #999; font-size: 12px; text-align: center; }
+.graph-workbench { overflow: auto; }.graph-load-controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid #ececea; }.graph-load-controls select,.graph-load-controls input { min-width: 0; padding: 7px 9px; border: 1px solid #ddd; border-radius: 6px; background: rgba(255,255,255,.78); font: inherit; font-size: 10px; outline: none; }.graph-load-controls select { flex: 0 1 125px; }.graph-load-controls input { flex: 1 1 180px; }.graph-load-controls select:focus,.graph-load-controls input:focus { border-color: #8ca091; }.graph-load-controls button { padding: 0 10px; border: 1px solid #ddd; border-radius: 6px; background: rgba(255,255,255,.78); cursor: pointer; font-size: 10px; }.graph-load-controls button:disabled { cursor: wait; opacity: .55; }
 .artifact-workbench { padding: 14px; }.artifact-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }.artifact-header strong,.artifact-header small { display: block; }.artifact-header strong { font-size: 14px; }.artifact-header small { margin-top: 3px; color: #888; font-size: 10px; }.artifact-header > span { padding: 3px 7px; border-radius: 10px; background: #e4eee6; color: #42644c; font-size: 9px; }
 .artifact-trust { padding: 8px 10px; border-radius: 6px; background: #f4f0e6; color: #77684b; font-size: 10px; line-height: 1.5; }
 .artifact-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin: 12px 0; }.artifact-metrics article { min-width: 0; padding: 10px; border: 1px solid #e5e5e2; border-radius: 7px; background: #fff; }.artifact-metrics small,.artifact-metrics strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.artifact-metrics small { color: #888; font-size: 9px; }.artifact-metrics strong { margin-top: 5px; font-size: 15px; }

@@ -606,6 +606,7 @@
       class="settings-dialog"
       title="Agent 设置"
       width="min(960px, 96vw)"
+      draggable
     >
       <el-form label-position="top">
         <div class="settings-layout">
@@ -643,7 +644,9 @@
             v-model="settingsDraft.baseUrl"
             placeholder="例如：http://192.168.1.20:8000/v1"
           /><span class="setting-help"
-            >填写到兼容接口的根路径，罗佳会自动追加 /chat/completions。</span
+            >支持 http:// 内网接口与 https:// 接口。请求由本地 Node
+            核心转发，不会让浏览器直接访问 HTTP；可填写根路径，也可直接填写完整的
+            /chat/completions 地址。</span
           ></el-form-item
         ><el-form-item label="模型名称"
           ><el-input
@@ -669,6 +672,14 @@
           title="内网免密模式不会发送 API Key 或 Authorization 头；请确保该地址仅在可信内网中开放。"
         /><el-divider content-position="left">运行预算</el-divider>
         <div class="budget-grid">
+          <el-form-item label="模型上下文上限（tokens）">
+            <el-input-number v-model="settingsDraft.maxContextTokens" :min="16000" :max="2000000" :step="1000" />
+            <span class="setting-help">默认 256000。按服务端实际容量填写，内核会为工具描述和输出预留空间；增大此值不会扩大模型本身容量。</span>
+          </el-form-item>
+          <el-form-item label="模型请求超时（秒）">
+            <el-input-number v-model="settingsDraft.modelTimeoutSeconds" :min="30" :max="3600" :step="30" />
+            <span class="setting-help">默认 600 秒，供慢速本地模型使用。适用于 Compiler、Planner、Reviewer 和 Agent 请求；Planner 超时后会以简化计划继续。</span>
+          </el-form-item>
           <el-form-item label="软检查点间隔（工具轮）"
             ><el-input-number
               v-model="settingsDraft.maxToolRounds"
@@ -1528,6 +1539,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import logoUrl from "../logo.png";
+import defaultWallpaperUrl from "./assets/rodya-winter-default.png";
 import MarkdownRenderer from "./components/MarkdownRenderer.vue";
 import WorkbenchPanel from "./components/WorkbenchPanel.vue";
 import WallpaperLayer from "./components/WallpaperLayer.vue";
@@ -1584,6 +1596,8 @@ const agentSettings = ref({}),
     baseUrl: "",
     model: "",
     maxToolRounds: 20,
+    maxContextTokens: 256000,
+    modelTimeoutSeconds: 600,
     maxTotalRounds: 200,
     maxNoProgressRounds: 5,
     maxRepeatedToolRounds: 3,
@@ -1600,8 +1614,9 @@ const oracleSettings = ref({}),
 const connectorSettings = ref({}),
   connectorDraft = ref({ version: 1, connections: [] }),
   testingConnector = ref("");
+const BUILTIN_WALLPAPER_ID = "builtin:rodya-winter";
 const DEFAULT_APPEARANCE = {
-  type: "default", assetId: "", fit: "cover", position: "center",
+  type: "image", assetId: BUILTIN_WALLPAPER_ID, fit: "cover", position: "center",
   filter: { blur: 0, brightness: 100, contrast: 100, saturation: 100 },
   overlay: { color: "#101814", opacity: 0, vignette: 0 },
   surface: { sidebarOpacity: 72, chatOpacity: 58, workbenchOpacity: 70, glassBlur: 4 },
@@ -1681,10 +1696,21 @@ const displayAppearance = computed(() => {
   if (appearanceScope.value === "project" && appearanceInheritGlobal.value) return appearanceState.value.global || DEFAULT_APPEARANCE;
   return appearanceDraft.value || DEFAULT_APPEARANCE;
 });
-const appearanceAssets = computed(() => (appearanceState.value.assets || []).map(asset => ({
-  ...asset,
-  url: `/api/v1/appearance/wallpapers/${encodeURIComponent(asset.id)}?session=${encodeURIComponent(session)}`,
-})));
+const appearanceAssets = computed(() => [
+  {
+    id: BUILTIN_WALLPAPER_ID,
+    name: "Rodya · 冬日彼得堡",
+    type: "image",
+    mime: "image/png",
+    size: 2_090_034,
+    builtIn: true,
+    url: defaultWallpaperUrl,
+  },
+  ...(appearanceState.value.assets || []).map(asset => ({
+    ...asset,
+    url: `/api/v1/appearance/wallpapers/${encodeURIComponent(asset.id)}?session=${encodeURIComponent(session)}`,
+  })),
+]);
 const activeWallpaperAsset = computed(() => appearanceAssets.value.find(asset => asset.id === displayAppearance.value.assetId));
 const activeWallpaperUrl = computed(() => activeWallpaperAsset.value?.url || "");
 const wallpaperActive = computed(() => ["image", "video"].includes(displayAppearance.value.type) && Boolean(activeWallpaperAsset.value));
@@ -1833,7 +1859,7 @@ function canPreviewTool(message) {
   return Boolean(
     result?.ok &&
       result.data !== undefined &&
-      (result.meta?.connectorId || message.name?.startsWith("oracle_")),
+      (result.meta?.connectorId || message.name?.startsWith("oracle_") || message.name?.startsWith("evidence_graph_")),
   );
 }
 function openToolInWorkbench(message) {
@@ -1842,6 +1868,7 @@ function openToolInWorkbench(message) {
     id: message.id,
     title: `${toolLabel(message.name)}结果`,
     source: resultSource(message),
+    toolName: message.name,
     data: message.result.data,
     meta: message.result.meta || {},
     createdAt: message.at || new Date().toISOString(),
@@ -1851,6 +1878,7 @@ function openToolInWorkbench(message) {
 function resultSource(message) {
   if (message.result?.meta?.connectorId)
     return `后端服务 · ${message.result.meta.connectorId} · ${message.name}`;
+  if (message.name?.startsWith("evidence_graph_")) return `证据图 · ${message.name}`;
   return `只读数据库 · ${message.name}`;
 }
 function moveWorkbenchResize(event) {
@@ -2626,6 +2654,7 @@ function handleStreamEvent(event, streamState) {
     });
   } else if (event.type === "role_status") {
     if (event.role === "planner") {
+      if (event.status === "degraded") ElMessage.warning(event.reason === "REQUEST_TIMEOUT" ? "Planner 请求超时，已切换到简化计划继续执行。可在设置中增加模型请求超时。" : "Planner 输出格式异常，已切换到简化计划继续执行。");
       updatePlanProgress(streamState, {
         runId: event.runId,
         plan: event.data?.steps?.length ? event.data : null,
@@ -2814,6 +2843,8 @@ async function loadSettings() {
     baseUrl: agentSettings.value.baseUrl,
     model: agentSettings.value.model,
     maxToolRounds: agentSettings.value.maxToolRounds || 20,
+    maxContextTokens: agentSettings.value.maxContextTokens || 256000,
+    modelTimeoutSeconds: agentSettings.value.modelTimeoutSeconds || 600,
     maxTotalRounds: agentSettings.value.maxTotalRounds || 200,
     maxNoProgressRounds: agentSettings.value.maxNoProgressRounds || 5,
     maxRepeatedToolRounds: agentSettings.value.maxRepeatedToolRounds || 3,
@@ -4976,6 +5007,13 @@ button {
   height: min(72vh, 720px);
   padding: 0;
   overflow: hidden;
+}
+.settings-dialog .el-dialog__header {
+  cursor: grab;
+  user-select: none;
+}
+.settings-dialog.is-dragging .el-dialog__header {
+  cursor: grabbing;
 }
 .settings-dialog .el-dialog__body > .el-form {
   height: 100%;

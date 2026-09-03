@@ -1,7 +1,7 @@
 <template>
   <section class="appearance-settings">
     <div class="appearance-heading">
-      <div><strong>壁纸与界面材质</strong><small>壁纸只保存在罗佳本地数据目录中。</small></div>
+      <div><strong>壁纸与界面材质</strong><small>内置壁纸随罗佳安装，自定义壁纸只保存在本地。</small></div>
       <el-radio-group :model-value="scope" size="small" @change="$emit('update:scope', $event)">
         <el-radio-button value="global">全局</el-radio-button>
         <el-radio-button value="project" :disabled="!projectRootId">当前项目</el-radio-button>
@@ -40,7 +40,7 @@
             <img v-if="asset.type === 'image'" :src="asset.url" alt="" />
             <video v-else :src="asset.url" muted preload="metadata" />
             <span><strong>{{ asset.name }}</strong><small>{{ sizeLabel(asset.size) }}</small></span>
-            <i title="删除壁纸" @click.stop="$emit('delete', asset)">×</i>
+            <i v-if="!asset.builtIn" title="删除壁纸" @click.stop="$emit('delete', asset)">×</i>
           </button>
           <button class="appearance-upload" type="button" @click="fileInput?.click()">
             <b>＋</b><span>导入{{ config.type === 'video' ? '视频' : '图片' }}</span>

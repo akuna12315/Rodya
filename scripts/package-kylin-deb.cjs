@@ -5,6 +5,7 @@ const zlib = require('node:zlib')
 const { spawnSync } = require('node:child_process')
 const { copyRuntimeNodeDependencies } = require('./copy-runtime-node-dependencies.cjs')
 const { protectReleaseCode, resolvePython38Compiler } = require('./protect-release-code.cjs')
+const { RELEASE_CONTENTS, verifyRuntimeFiles } = require('./release-contents.cjs')
 
 const repository = path.resolve(__dirname, '..')
 const packageJson = require(path.join(repository, 'package.json'))
@@ -204,9 +205,10 @@ async function main() {
   await fs.mkdir(dataRoot, { recursive: true })
   await fs.mkdir(controlRoot, { recursive: true })
 
-  for (const entry of ['core', 'connectors', 'dist', 'services', 'templates', 'skills', 'report-specs', 'logo-removebg.png', 'README.md', 'LICENSE', 'NOTICE']) {
+  for (const entry of RELEASE_CONTENTS) {
     await copy(path.join(repository, entry), path.join(dataRoot, 'opt', 'dashou', 'app', entry))
   }
+  await verifyRuntimeFiles(path.join(dataRoot, 'opt', 'dashou', 'app'), exists)
   const runtimeNodePackages = await copyRuntimeNodeDependencies(repository, path.join(dataRoot, 'opt', 'dashou', 'app', 'node_modules'))
   const codeProtection = await protectReleaseCode({
     appRoot: path.join(dataRoot, 'opt', 'dashou', 'app'),

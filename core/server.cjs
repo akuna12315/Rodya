@@ -26,11 +26,13 @@ const { createToolPolicyEngine, protectedPath, sanitizedArguments, sensitivePath
 const { createToolApprovalManager } = require('./tool-approval-manager.cjs')
 const { createToolRegistry } = require('./tool-registry.cjs')
 const { createRoleRunner } = require('./role-runner.cjs')
+const { modelLimits } = require('./model-limits.cjs')
 const { createMultiRoleOrchestrator, selectOrchestrationMode } = require('./multi-role-orchestrator.cjs')
 const { createPlanLedger } = require('./plan-ledger.cjs')
 const { createOracleConnectionsManager, migrateOracleSettings, publicOracleSettings } = require('./oracle-connections.cjs')
 const { createServiceConnectorManager } = require('./service-connector-manager.cjs')
 const { createStructuredDataManager } = require('./structured-data-manager.cjs')
+const { createEvidenceGraphManager } = require('./evidence-graph-manager.cjs')
 const { ensurePrivateDirectory, secureExistingFile, writePrivateFile } = require('./secure-storage.cjs')
 const { normalizeAuthMode, isModelConfigured, modelConfigurationMessage } = require('./model-connection.cjs')
 const { createAppearanceManager, MAX_WALLPAPER_BYTES } = require('./appearance-manager.cjs')
@@ -113,6 +115,7 @@ const contextCompiler = createContextCompiler({ getSettings: () => agentSettings
 const oracleManager = createOracleConnectionsManager({ getSettings: () => databaseSettings, logger: runtimeLogger })
 const serviceConnectorManager = createServiceConnectorManager({ directory: CONNECTORS_DIR, getSettings: () => serviceSettings, logger: runtimeLogger })
 const structuredDataManager = createStructuredDataManager({ resolveFile: (rootId, relativePath) => resolveWorkspacePath(rootId, relativePath) })
+const evidenceGraphManager = createEvidenceGraphManager({ getRoot: rootId => getRoot(rootId) })
 
 function result(data) { return { ok: true, data } }
 function failure(code, message, details) { return { ok: false, error: { code, message, ...(details ? { details } : {}) } } }
@@ -226,6 +229,7 @@ async function loadAgentSettings() {
   try {
     const raw = await fs.readFile(SETTINGS_FILE, 'utf8')
     const parsed = JSON.parse(raw)
+    Object.assign(agentSettings, modelLimits(parsed))
     agentSettings = { ...agentSettings, authMode: normalizeAuthMode(parsed.authMode), baseUrl: parsed.baseUrl || '', apiKey: parsed.apiKey || '', model: parsed.model || '', maxToolRounds: Number(parsed.maxToolRounds) || 20, maxTotalRounds: Number(parsed.maxTotalRounds) || 200, maxNoProgressRounds: Number(parsed.maxNoProgressRounds) || 5, maxRepeatedToolRounds: Number(parsed.maxRepeatedToolRounds) || 3, maxRunMinutes: Number(parsed.maxRunMinutes) || 30, approvalMode: ['manual', 'auto', 'sandbox'].includes(parsed.approvalMode) ? parsed.approvalMode : 'manual', memoryEnabled: parsed.memoryEnabled !== false }
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('Unable to load agent settings:', error.message)
@@ -289,10 +293,14 @@ async function updateServiceSettings(input = {}) {
 }
 
 function publicAgentSettings() {
-  return { authMode: normalizeAuthMode(agentSettings.authMode), baseUrl: agentSettings.baseUrl, model: agentSettings.model, hasApiKey: Boolean(agentSettings.apiKey), maxToolRounds: agentSettings.maxToolRounds, maxTotalRounds: agentSettings.maxTotalRounds, maxNoProgressRounds: agentSettings.maxNoProgressRounds, maxRepeatedToolRounds: agentSettings.maxRepeatedToolRounds, maxRunMinutes: agentSettings.maxRunMinutes, approvalMode: agentSettings.approvalMode, sandbox: commandSandbox.status(), memoryEnabled: agentSettings.memoryEnabled, configured: isModelConfigured(agentSettings) }
+  return { ...modelLimits(agentSettings), authMode: normalizeAuthMode(agentSettings.authMode), baseUrl: agentSettings.baseUrl, model: agentSettings.model, hasApiKey: Boolean(agentSettings.apiKey), maxToolRounds: agentSettings.maxToolRounds, maxTotalRounds: agentSettings.maxTotalRounds, maxNoProgressRounds: agentSettings.maxNoProgressRounds, maxRepeatedToolRounds: agentSettings.maxRepeatedToolRounds, maxRunMinutes: agentSettings.maxRunMinutes, approvalMode: agentSettings.approvalMode, sandbox: commandSandbox.status(), memoryEnabled: agentSettings.memoryEnabled, configured: isModelConfigured(agentSettings) }
 }
 
 async function updateAgentSettings(input = {}) {
+  for (const [key, min, max] of [['maxContextTokens', 16000, 2000000], ['modelTimeoutSeconds', 30, 3600]]) {
+    if (input[key] !== undefined && (!Number.isInteger(input[key]) || input[key] < min || input[key] > max)) return failure('INVALID_INPUT', `${key} 必须是 ${min} 到 ${max} 之间的整数。`)
+  }
+  const limits = modelLimits({ ...agentSettings, ...input })
   const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : agentSettings.baseUrl
   const model = typeof input.model === 'string' ? input.model.trim() : agentSettings.model
   const authMode = input.authMode === undefined ? normalizeAuthMode(agentSettings.authMode) : normalizeAuthMode(input.authMode)
@@ -309,7 +317,7 @@ async function updateAgentSettings(input = {}) {
   if (!maxNoProgressRounds || !maxRepeatedToolRounds || !maxRunMinutes) return failure('INVALID_INPUT', 'Agent 运行预算设置无效。')
   if (!['manual', 'auto', 'sandbox'].includes(approvalMode)) return failure('INVALID_INPUT', '审核模式必须是 manual、auto 或 sandbox。')
   if (approvalMode === 'sandbox' && !commandSandbox.status().available) return failure('SANDBOX_UNAVAILABLE', commandSandbox.status().reason || 'Bubblewrap 沙箱不可用。')
-  agentSettings = { ...agentSettings, authMode, baseUrl, model, maxToolRounds, maxTotalRounds, maxNoProgressRounds, maxRepeatedToolRounds, maxRunMinutes, approvalMode, memoryEnabled, ...(typeof input.apiKey === 'string' && input.apiKey.trim() ? { apiKey: input.apiKey.trim() } : {}) }
+  agentSettings = { ...agentSettings, ...limits, authMode, baseUrl, model, maxToolRounds, maxTotalRounds, maxNoProgressRounds, maxRepeatedToolRounds, maxRunMinutes, approvalMode, memoryEnabled, ...(typeof input.apiKey === 'string' && input.apiKey.trim() ? { apiKey: input.apiKey.trim() } : {}) }
   await saveAgentSettings()
   return result(publicAgentSettings())
 }
@@ -1068,6 +1076,10 @@ const toolRegistry = createToolRegistry({
     inspect_tabular_file: inspect => structuredDataManager.inspectTabular(inspect),
     read_tabular_data: input => structuredDataManager.readTabular(input),
     read_xml_records: input => structuredDataManager.inspectXml(input),
+    evidence_graph_build: input => evidenceGraphManager.build(input),
+    evidence_graph_update: input => evidenceGraphManager.update(input),
+    evidence_graph_query: input => evidenceGraphManager.query(input),
+    evidence_graph_validate: input => evidenceGraphManager.validate(input),
     write_file: writeFile,
     propose_command: (input, metadata) => proposeCommand(input, { ...metadata, waitForResult: true }),
     get_command_results: async (_input, context) => ({ ok: true, data: commands.filter(command => command.rootId === context.activeRootId).slice(0, 20).map(command => ({ ...publicCommand(command), output: String(command.output || '').slice(0, 8000) })) }),
@@ -1107,7 +1119,7 @@ const toolRegistry = createToolRegistry({
 toolPolicyEngine = createToolPolicyEngine({ getRoots: () => roots, runPolicyHooks: context => hookManager.runPolicy(context), logger: runtimeLogger, toolRegistry })
 const readOnlyAgent = createReadOnlyAgent({ toolRegistry, planLedger, getRoots: () => roots, getSettings: () => agentSettings, isOracleConfigured: () => oracleManager.configured(), getOracleConnections: () => oracleManager.list(), logger: runtimeLogger, runHooks: (event, context) => hookManager.run(event, context), evaluateToolPolicy: input => toolPolicyEngine.evaluate(input), requestToolApproval: (input, metadata) => toolApprovalManager.request({ rootId: input.rootId, runId: input.runId, taskId: input.taskId, toolCallId: input.toolCallId, toolName: input.toolName, arguments: sanitizedArguments(input.toolName, input.args).arguments, policy: input.policyDecision }, metadata) })
 const roleRunner = createRoleRunner({ getSettings: () => agentSettings, logger: runtimeLogger, runHooks: (event, context) => hookManager.run(event, context) })
-const multiRoleOrchestrator = createMultiRoleOrchestrator({ roleRunner, planLedger, logger: runtimeLogger, maxRevisions: 1 })
+const multiRoleOrchestrator = createMultiRoleOrchestrator({ roleRunner, planLedger, logger: runtimeLogger, maxRevisions: 1, getSettings: () => agentSettings })
 
 async function collectGitReviewEvidence(rootId) {
   try {

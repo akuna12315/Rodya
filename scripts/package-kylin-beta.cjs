@@ -4,6 +4,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { copyRuntimeNodeDependencies } = require('./copy-runtime-node-dependencies.cjs')
 const { protectReleaseCode, resolvePython38Compiler } = require('./protect-release-code.cjs')
+const { RELEASE_CONTENTS, verifyRuntimeFiles } = require('./release-contents.cjs')
 
 const repository = path.resolve(__dirname, '..')
 const packageJson = require(path.join(repository, 'package.json'))
@@ -143,6 +144,7 @@ async function writeChecksum(archive) {
 }
 
 async function makeRuntimeBundle(nodeDigest, wheelDigests) {
+  const appRoot = path.join(runtimeRoot, 'app')
   await fs.rm(workDirectory, { recursive: true, force: true })
   await fs.mkdir(path.join(runtimeRoot, 'vendor'), { recursive: true })
   await fs.cp(path.join(repository, 'deploy', 'kylin'), runtimeRoot, { recursive: true })
@@ -152,12 +154,13 @@ async function makeRuntimeBundle(nodeDigest, wheelDigests) {
   for (const wheel of pythonWheels) {
     await fs.copyFile(path.join(wheelDirectory, wheel.file), path.join(runtimeRoot, 'vendor', 'python-wheels', wheel.file))
   }
-  for (const entry of ['core', 'connectors', 'dist', 'services', 'templates', 'skills', 'report-specs', 'logo-removebg.png', 'README.md', 'LICENSE', 'NOTICE']) {
+  for (const entry of RELEASE_CONTENTS) {
     await copyEntry(entry)
   }
-  const runtimeNodePackages = await copyRuntimeNodeDependencies(repository, path.join(runtimeRoot, 'app', 'node_modules'))
+  await verifyRuntimeFiles(appRoot, exists)
+  const runtimeNodePackages = await copyRuntimeNodeDependencies(repository, path.join(appRoot, 'node_modules'))
   const codeProtection = await protectReleaseCode({
-    appRoot: path.join(runtimeRoot, 'app'),
+    appRoot,
     python: resolvePython38Compiler()
   })
   const appDigest = await hashTree(path.join(runtimeRoot, 'app'))

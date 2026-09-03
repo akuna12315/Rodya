@@ -14,7 +14,7 @@
 
 - **代码工作流：** 多项目隔离、规划/执行/审核、文件读写、命令闭环、Git 检查点与流式工具轨迹。
 - **文档工作流：** 大纲确认、分节写作、Word 模板、ReportSpec、结构化表格和测试分析报告。
-- **数据能力：** 安全读取 CSV、TSV、Excel、XML、Word，以及多个 Oracle 数据库的结构化只读查询。
+- **数据能力：** 安全读取 CSV、TSV、Excel、XML、Word，以及多个 Oracle 数据库的结构化只读查询；可构建带来源和有效期的 Evidence Graph，执行多跳、时态规则与增量证据推理。
 - **扩展能力：** Skill、Hook、统一 Tool Registry 和声明式只读业务 Connector。
 - **安全机制：** ToolPolicyEngine、逐项审批/自动/沙箱模式、敏感路径保护、凭证脱敏和审计日志。
 - **部署目标：** Windows 10/11、银河麒麟 V10/海光；另有隔离内网场景使用的 Windows 7 兼容构建链。
@@ -30,6 +30,7 @@ Node.js Core
     ├─ Tool Registry ─ ToolPolicyEngine ─ Approval / Sandbox
     ├─ Workspace / History / Memory / Skill / Hook / Git
     ├─ Document / ReportSpec / Structured Data / Oracle
+    ├─ Evidence Graph / Temporal Rules / Lexical Baseline
     └─ Service Connectors
             │
             ▼
@@ -42,6 +43,7 @@ Node.js Core
 
 - 左侧项目栏可以添加多个项目；每个项目独立保存目标、任务、对话历史和 Memory 作用域。
 - 数据、文档和共享目录作为附加资源展示，并继续受到工作区边界保护。
+- 工作台提供 Evidence Graph 动态视图：可从任一授权目录加载图谱 JSON，按实体类型筛选并保留一跳邻居，拖动/缩放布局，点击节点查看属性、关系方向和证据来源；超大图会按展示上限截断，但不会修改原图。
 - 项目和附加资源右侧的“移除”只会解除罗佳中的目录注册：项目不再显示对应对话入口，附加资源不再提供给 Agent；该操作不会删除、移动或修改本地源目录及其中的文件。
 - 中央消息栏使用模型原生 SSE 流式输出，Agent 文本会随生成过程显示。
 - Markdown 使用 `marked` 渲染，并通过 `DOMPurify` 清理模型产生的 HTML。
@@ -190,7 +192,11 @@ Win7 的 Oracle 能力使用 `node-oracledb 5.5.0` Thick 模式。安装包不�
 
 右上角“运行诊断”可查看当前目标、任务、模型、Memory、Skill，以及每次运行的编译决策、模型轮次、工具调用和状态。结构化日志保存在 `~/.dashou/runtime-events.jsonl`，单文件达到 5 MB 时自动轮转。API Key、认证信息、文件正文、命令输出和 Skill 正文会被脱敏或仅记录长度。
 
-默认请求超时为：Context Compiler 30 秒、Planner/Reviewer 60 秒、Agent 单轮 120 秒。可通过 `DASHOU_COMPILER_TIMEOUT_MS`、`DASHOU_ROLE_TIMEOUT_MS`、`DASHOU_AGENT_TIMEOUT_MS` 调整。明确的短继续指令走 Context Compiler 快路径；不支持 `response_format` 或 `stream_options` 的模型服务只兼容重试一次，后续记住能力结果。Reviewer 输入默认最多使用约 48k Token，并优先保留失败命令、文件修改、Git diff 和验收证据；可通过 `DASHOU_REVIEW_CONTEXT_TOKENS` 调整。旧工具交互会确定性压缩，文档写入只返回状态摘要，多个明确标记为并行安全的只读工具可在同轮并发执行。
+在“设置 → 模型 → 运行预算”中可以保存模型上下文上限（默认 256000 tokens，范围 16000–2000000）和模型请求超时（默认 600 秒，范围 30–3600 秒）。上下文值应按服务端实际容量填写，不会改变模型本身的容量；Agent 按实际工具 Schema 大小和输出预留量计算输入预算，Reviewer 的证据预算也跟随此配置缩小。若核心指令、当前输入或最近工具反馈无法安全放入预算，会明确提示，不会静默丢失工具反馈后继续执行。
+
+请求超时覆盖完整响应（包括响应头之后的 JSON 正文或 SSE 流），用户取消仍可中断请求。未显式保存统一超时时，仍支持旧环境变量 `DASHOU_COMPILER_TIMEOUT_MS`、`DASHOU_ROLE_TIMEOUT_MS`、`DASHOU_AGENT_TIMEOUT_MS`。Planner 超时或 JSON 修复仍失败时使用内核简化计划继续，并记录降级原因；这不会跳过工具安全审核、用户询问或 Reviewer 验收。所有中途内核 system 提醒会合并到首条 system 消息，以兼容严格要求 system 置顶的服务。
+
+明确的短继续指令走 Context Compiler 快路径；不支持可选请求字段的模型服务会有限次兼容重试，成功后记住能力结果。Reviewer 输入默认最多约 48k Token，并优先保留失败命令、文件修改、Git diff 和验收证据；可通过 `DASHOU_REVIEW_CONTEXT_TOKENS` 调整，但不超过模型上下文设置允许的预算。旧工具交互会确定性压缩，文档写入只返回状态摘要，多个明确标记为并行安全的只读工具可在同轮并发执行。
 
 工具轮次采用软检查点：默认每 20 个工具轮提醒模型重新检查目标、进度和证据，但不会停止任务；默认保险总上限为 200 轮。连续失败、连续完全相同的工具调用或超过最长运行时间时才会暂停，并把任务标记为 `blocked` 以便后续继续。以上预算都可以在“Agent 设置”中调整。
 

@@ -1,3 +1,4 @@
+const { modelLimits } = require('./model-limits.cjs')
 function compact(value, max = 1000) { return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max) }
 function truncate(value, max = 1000) { return String(value || '').replace(/\r\n?/g, '\n').slice(0, max) }
 function compactList(values, count, max) { return (Array.isArray(values) ? values : []).slice(0, count).map(value => compact(value, max)).filter(Boolean) }
@@ -217,23 +218,33 @@ function selectOrchestrationMode(message, context = {}) {
   return 'direct'
 }
 
-function createMultiRoleOrchestrator({ roleRunner, logger, planLedger = null, maxRevisions = 1 }) {
+function createMultiRoleOrchestrator({ roleRunner, logger, planLedger = null, maxRevisions = 1, getSettings = () => ({}) }) {
   async function createPlan({ message, compiledContext, runId, taskId, activeRootId, signal, onEvent, existingPlan = null }) {
     if (existingPlan?.steps?.length) {
       onEvent?.({ type: 'role_status', runId, role: 'planner', status: 'reused', data: existingPlan })
       return { plan: existingPlan, usage: null }
     }
     onEvent?.({ type: 'role_status', runId, role: 'planner', status: 'started' })
-    const response = await roleRunner.run({
-      role: 'planner', runId, rootId: activeRootId, taskId, signal,
-      system: [
-        'You are Planner in the Coding Agent finite-state machine. 你不调用工具，也不直接完成任务。',
-        '只为当前用户任务生成简洁、可执行、可验证的计划；不得扩大范围或重复已完成工作。优先使用 availableTools 中已有的高层工具，不要把一个高层工具内部已经封装的实现细节拆成虚假步骤。',
-        '每个步骤必须有明确产物或证据，并遵守 dependsOn。通常使用 2-6 步。只有会实质改变结果且无法从项目查明的不确定性才放入 questions。',
-        '只返回一个 JSON 对象：{"summary":"...","steps":[{"id":"...","title":"...","dependsOn":[],"acceptanceCriteria":["..."]}],"risks":[],"questions":[]}。'
-      ].join('\n'),
-      input: { message, goal: compiledContext.goal, currentTask: compiledContext.currentTask, projectProfile: compiledContext.activeProfile, constraints: compiledContext.goal?.constraints || [], acceptanceCriteria: compiledContext.goal?.acceptanceCriteria || [], recentConversation: compiledContext.recentConversation, availableTools: compiledContext.availableTools || [], enabledSkills: (compiledContext.enabledSkills || []).map(item => ({ id: item.id, name: item.name, description: item.description })) }
-    })
+    let response
+    try {
+      response = await roleRunner.run({
+        role: 'planner', runId, rootId: activeRootId, taskId, signal,
+        system: [
+          'You are Planner in the Coding Agent finite-state machine. 你不调用工具，也不直接完成任务。',
+          '只为当前用户任务生成简洁、可执行、可验证的计划；不得扩大范围或重复已完成工作。优先使用 availableTools 中已有的高层工具，不要把一个高层工具内部已经封装的实现细节拆成虚假步骤。',
+          '每个步骤必须有明确产物或证据，并遵守 dependsOn。通常使用 2-6 步。只有会实质改变结果且无法从项目查明的不确定性才放入 questions。',
+          '只返回一个 JSON 对象：{"summary":"...","steps":[{"id":"...","title":"...","dependsOn":[],"acceptanceCriteria":["..."]}],"risks":[],"questions":[]}。'
+        ].join('\n'),
+        input: { message, goal: compiledContext.goal, currentTask: compiledContext.currentTask, projectProfile: compiledContext.activeProfile, constraints: compiledContext.goal?.constraints || [], acceptanceCriteria: compiledContext.goal?.acceptanceCriteria || [], recentConversation: compiledContext.recentConversation, availableTools: compiledContext.availableTools || [], enabledSkills: (compiledContext.enabledSkills || []).map(item => ({ id: item.id, name: item.name, description: item.description })) }
+      })
+    } catch (error) {
+      if (!['ROLE_INVALID_JSON', 'REQUEST_TIMEOUT'].includes(error.code)) throw error
+      const fallback = normalizePlan(null, compiledContext, message)
+      fallback.risks.push(error.code === 'REQUEST_TIMEOUT' ? 'Planner 请求超时，使用内核简化计划继续；仍须遵守工具审核和验收要求。' : 'Planner 输出格式异常，使用内核简化计划继续。')
+      onEvent?.({ type: 'role_status', runId, role: 'planner', status: 'degraded', reason: error.code, data: fallback })
+      await logger?.log('orchestrator', 'stage.degraded', { stage: 'plan', reason: error.message, steps: fallback.steps.length }, { runId, level: 'warning' })
+      return { plan: fallback, usage: null }
+    }
     const plan = normalizePlan(response.data, compiledContext, message)
     onEvent?.({ type: 'role_status', runId, role: 'planner', status: 'completed', data: plan })
     await logger?.log('orchestrator', 'stage.completed', { stage: 'plan', steps: plan.steps.length }, { runId })
@@ -252,7 +263,7 @@ function createMultiRoleOrchestrator({ roleRunner, logger, planLedger = null, ma
       executor: { answer: executorResponse.answer, stopReason: executorResponse.stopReason, toolCallCount: executorResponse.trace.length },
       evidence,
       revision
-    })
+    }, Math.min(REVIEW_INPUT_TOKEN_BUDGET, Math.max(1000, modelLimits(getSettings()).maxContextTokens - 8000)))
     await logger?.log('context', 'review_compiled', reviewInput.evidence.compaction, { runId })
     const response = await roleRunner.run({
       role: 'reviewer', runId, rootId: activeRootId, taskId, signal,

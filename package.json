@@ -30,6 +30,10 @@
     "test": "node --test tests/*.test.cjs",
     "core": "node core/server.cjs",
     "start": "npm run build && npm run core",
+    "probe:model": "node scripts/probe-model-api.cjs",
+    "mock:model": "node scripts/fake-model-http-server.cjs",
+    "test:mock-model": "node scripts/test-fake-model-e2e.cjs",
+    "graph": "node extensions/evidence-graph/cli.cjs",
     "package:kylin": "npm test && npm run build && node scripts/package-kylin-beta.cjs && node scripts/package-kylin-deb.cjs",
     "package:windows": "npm test && npm run build && node scripts/package-windows.cjs",
     "package:windows7": "npm test && set DASHOU_FRONTEND_LEGACY=1&& npm run build && node scripts/package-windows7.cjs"

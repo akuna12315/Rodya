@@ -4,9 +4,9 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { createTaskManager } = require('../core/task-manager.cjs')
-const { createContextCompiler, fastDecision, isIdentityQuery } = require('../core/context-compiler.cjs')
+const { createContextCompiler, fastDecision, isIdentityQuery, compilerJson } = require('../core/context-compiler.cjs')
 const { createRuntimeLogger } = require('../core/runtime-logger.cjs')
-const { createReadOnlyAgent, estimateTokens } = require('../core/read-only-agent.cjs')
+const { createReadOnlyAgent, estimateTokens, readChatCompletion } = require('../core/read-only-agent.cjs')
 const { fetchWithTimeout } = require('../core/fetch-with-timeout.cjs')
 const { createMemoryStore } = require('../core/memory-store.cjs')
 const { deriveProposalTaskStatus } = require('../core/proposal-task-state.cjs')
@@ -25,7 +25,7 @@ const { createHookManager } = require('../core/hook-manager.cjs')
 const { createGitManager, resolveGitExecutable } = require('../core/git-manager.cjs')
 const { createToolApprovalManager } = require('../core/tool-approval-manager.cjs')
 const { createToolPolicyEngine, sanitizedArguments } = require('../core/tool-policy-engine.cjs')
-const { createToolRegistry } = require('../core/tool-registry.cjs')
+const { builtinDefinitions, createToolRegistry } = require('../core/tool-registry.cjs')
 const { buildStructuredAggregate, buildStructuredSelect, createOracleReadonlyManager, normalizeConfiguration } = require('../core/oracle-readonly-manager.cjs')
 const { createOracleConnectionsManager, migrateOracleSettings, publicOracleSettings } = require('../core/oracle-connections.cjs')
 const { createServiceConnectorManager, normalizeSettings: normalizeConnectorSettings, validateManifest } = require('../core/service-connector-manager.cjs')
@@ -34,7 +34,11 @@ const { compileReviewInput, createMultiRoleOrchestrator, normalizeReview, select
 const { createPlanLedger } = require('../core/plan-ledger.cjs')
 const { createRoleRunner } = require('../core/role-runner.cjs')
 const { normalizeAuthMode, modelEndpoint, modelHeaders, isModelConfigured, modelConfigurationMessage } = require('../core/model-connection.cjs')
-const { createAppearanceManager } = require('../core/appearance-manager.cjs')
+const { normalizeInputUrl, candidateEndpoints, responseShape, safeError } = require('../scripts/probe-model-api.cjs')
+const { assistantMessage, responseUsage } = require('../core/model-response.cjs')
+const { extractJson } = require('../core/json-response.cjs')
+const { createFakeModelServer } = require('../scripts/fake-model-http-server.cjs')
+const { createAppearanceManager, BUILTIN_WALLPAPER_ID } = require('../core/appearance-manager.cjs')
 const http = require('node:http')
 const { spawn, spawnSync } = require('node:child_process')
 
@@ -43,6 +47,8 @@ test('appearance manager isolates project themes and safely owns imported wallpa
   try {
     const manager = createAppearanceManager({ filePath: path.join(directory, 'appearance', 'settings.json'), wallpapersDirectory: path.join(directory, 'appearance', 'wallpapers') })
     await manager.load()
+    assert.equal(manager.snapshot().effective.type, 'image')
+    assert.equal(manager.snapshot().effective.assetId, BUILTIN_WALLPAPER_ID)
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
     const asset = await manager.addAsset({ name: '../unsafe:name.png', mime: 'image/png', buffer: png })
     assert.equal(asset.type, 'image')
@@ -65,6 +71,7 @@ test('model connection supports API-key and intranet passwordless modes', () => 
   const keyed = { authMode: 'api_key', baseUrl: 'http://model.local/v1/', model: 'qwen', apiKey: 'secret' }
   assert.equal(normalizeAuthMode('api_key'), 'api_key')
   assert.equal(modelEndpoint(keyed), 'http://model.local/v1/chat/completions')
+  assert.equal(modelEndpoint({ ...keyed, baseUrl: 'http://model.local/v1/chat/completions' }), 'http://model.local/v1/chat/completions')
   assert.deepEqual(modelHeaders(keyed), { 'Content-Type': 'application/json', Authorization: 'Bearer secret' })
   assert.equal(isModelConfigured(keyed), true)
 
@@ -76,6 +83,51 @@ test('model connection supports API-key and intranet passwordless modes', () => 
   assert.equal(isModelConfigured({ ...keyed, apiKey: '' }), false)
   assert.equal(isModelConfigured({ ...intranet, model: '' }), false)
   assert.equal(normalizeAuthMode('unknown'), 'api_key')
+})
+
+test('model probe supports plain HTTP intranet endpoints without exposing credentials', () => {
+  assert.equal(normalizeInputUrl('192.168.1.20:8000/v1'), 'http://192.168.1.20:8000/v1')
+  assert.deepEqual(candidateEndpoints('http://192.168.1.20:8000/v1'), ['http://192.168.1.20:8000/v1/chat/completions'])
+  assert.deepEqual(candidateEndpoints('http://192.168.1.20:8000'), [
+    'http://192.168.1.20:8000/chat/completions',
+    'http://192.168.1.20:8000/v1/chat/completions'
+  ])
+  assert.equal(responseShape({ choices: [{ message: { content: 'OK' } }] }), 'object keys=[choices]; choice keys=[message]; content=string')
+  assert.equal(safeError(null, 'Authorization: Bearer private-token'), 'Authorization: Bearer [redacted]')
+})
+
+test('real agent loop interoperates with the local HTTP fake model profiles', async () => {
+  const server = createFakeModelServer({ logger: { log: () => {} } })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`
+    for (const profile of ['standard', 'strict', 'wrapped', 'sse', 'wrapped-sse']) {
+      const events = []
+      const agent = createReadOnlyAgent({
+        getRoots: () => [{ id: 'root', label: 'Root', kind: 'project', path: 'D:/project' }],
+        listDirectory: async () => ({ ok: true, data: [] }), readFile: async () => ({}), searchText: async () => ({}), writeFile: async () => ({}), proposeCommand: async () => ({}), getCommands: () => [], readSkill: async () => null,
+        getSettings: () => ({ authMode: 'intranet', baseUrl: `${origin}/${profile}/v1`, model: `rodya-fake-${profile}`, maxToolRounds: 2 }), logger: { log: async () => {} }
+      })
+      const compiledContext = { goal: { summary: '验证 HTTP 模型', constraints: [] }, currentTask: { id: 'task', title: '测试 HTTP', type: 'question' }, activeTasks: [], relevantCompletedTasks: [], recentConversation: [], activeProfile: null, projectNotes: [], memories: [], enabledSkills: [] }
+      const result = await agent.ask({ message: '测试 HTTP 模型接口', activeRootId: 'root', compiledContext, runId: `run-${profile}`, taskId: 'task', onEvent: event => events.push(event) })
+      assert.equal(result.answer, '假模型 HTTP 链路测试成功。', profile)
+      assert.ok(events.some(event => event.type === 'assistant_delta'), profile)
+    }
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('model response normalization accepts common intranet gateway wrappers', () => {
+  assert.equal(assistantMessage({ data: { choices: [{ message: { content: [{ type: 'text', text: 'wrapped' }] } }], usage: { total_tokens: 3 } } }).content, 'wrapped')
+  assert.equal(responseUsage({ data: { choices: [], usage: { total_tokens: 3 } } }).total_tokens, 3)
+  assert.equal(assistantMessage({ result: { choices: [{ text: 'legacy' }] } }).content, 'legacy')
+  assert.equal(assistantMessage({ response: 'simple' }).content, 'simple')
+  assert.equal(assistantMessage({ choices: [{ message: { content: { ok: true }, reasoning_content: 'private reasoning token' } }] }).content, '{"ok":true}')
+  assert.equal(assistantMessage({ choices: [{ message: { content: 'done', reasoning_content: 'private reasoning token' } }] }).reasoning_content, 'private reasoning token')
+  assert.deepEqual(extractJson('<think>{"draft":true}</think>\nFinal: {"ok":true}'), { ok: true })
+  assert.deepEqual(compilerJson({ choices: [{ message: { content: null, reasoning_content: '{"action":"new_goal"}' } }] }), { action: 'new_goal' })
 })
 
 test('role runner omits Authorization for an intranet model service', async () => {
@@ -99,6 +151,78 @@ test('role runner omits Authorization for an intranet model service', async () =
     modelServer.closeAllConnections?.()
     await new Promise(resolve => modelServer.close(resolve))
   }
+})
+
+test('role runner falls back to a minimal user-only body for a strict gateway', async () => {
+  const originalFetch = global.fetch
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    bodies.push(body)
+    if (bodies.length < 3) return { ok: false, status: 400 }
+    return { ok: true, status: 200, json: async () => ({ data: { choices: [{ message: { content: '{"ok":true}' } }] } }) }
+  }
+  try {
+    const runner = createRoleRunner({ getSettings: () => ({ baseUrl: 'http://strict-role.test/v1', authMode: 'intranet', model: 'strict-role-model' }), logger: { log: async () => {} } })
+    const result = await runner.run({ role: 'planner', system: 'Return JSON.', input: { task: 'test' } })
+    assert.equal(result.data.ok, true)
+    assert.deepEqual(bodies[0].messages.map(item => item.role), ['system', 'user'])
+    assert.equal(bodies[1].response_format, undefined)
+    assert.deepEqual(bodies[2].messages.map(item => item.role), ['user'])
+    assert.equal(bodies[2].temperature, undefined)
+  } finally { global.fetch = originalFetch }
+})
+
+test('role runner repairs one invalid JSON response before failing orchestration', async () => {
+  const originalFetch = global.fetch
+  let calls = 0
+  global.fetch = async () => {
+    calls += 1
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: calls === 1 ? 'I will make a plan.' : '```json\n{"summary":"plan","steps":[]}\n```' } }], usage: { prompt_tokens: calls, completion_tokens: 2, total_tokens: calls + 2 } }) }
+  }
+  try {
+    const runner = createRoleRunner({ getSettings: () => ({ baseUrl: 'http://repair.test/v1', authMode: 'intranet', model: 'repair-model' }), logger: { log: async () => {} } })
+    const result = await runner.run({ role: 'planner', system: 'Return JSON.', input: { task: 'test' } })
+    assert.equal(calls, 2)
+    assert.equal(result.data.summary, 'plan')
+    assert.deepEqual(result.usage, { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 })
+  } finally { global.fetch = originalFetch }
+})
+
+test('SSE response normalizes structured deltas and surfaces server errors', async () => {
+  const response = new Response([
+    'data: {"choices":[{"delta":{"content":[{"type":"text","text":"hello"}],"reasoning_content":[{"text":"think"}]}}]}\n\n',
+    'data: [DONE]\n\n'
+  ].join(''), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
+  const completion = await readChatCompletion(response)
+  assert.equal(completion.assistant.content, 'hello')
+  assert.equal(completion.assistant.reasoning_content, 'think')
+
+  const failed = new Response('data: {"error":{"code":"bad_stream","message":"upstream failed"}}\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+  await assert.rejects(() => readChatCompletion(failed), error => error.code === 'bad_stream' && /upstream failed/.test(error.message))
+})
+
+test('planner invalid JSON degrades to a local executable plan instead of aborting the task', async () => {
+  const invalid = new Error('planner returned invalid JSON after repair retry')
+  invalid.code = 'ROLE_INVALID_JSON'
+  let receivedPlan = null
+  const orchestrator = createMultiRoleOrchestrator({
+    roleRunner: { run: async () => { throw invalid } },
+    logger: { log: async () => {} }
+  })
+  const result = await orchestrator.run({
+    orchestrationMode: 'planned',
+    message: '读取当前代码库',
+    compiledContext: { currentTask: { title: '读取当前代码库', acceptanceCriteria: ['列出关键模块'] }, goal: { summary: '了解代码库' } },
+    runId: 'planner-degraded', taskId: 'task', activeRootId: 'root',
+    execute: async ({ compiledContext }) => {
+      receivedPlan = compiledContext.executionPlan
+      return { answer: '等待确认', trace: [], timeline: [], usage: null, rounds: 1, toolRounds: 0, stopReason: 'waiting_user' }
+    }
+  })
+  assert.equal(receivedPlan.steps.length, 1)
+  assert.equal(receivedPlan.steps[0].title, '读取当前代码库')
+  assert.equal(result.stopReason, 'waiting_user')
 })
 
 test('hook manager runs scoped hooks and lets blocking failures stop an action', async () => {
@@ -170,7 +294,7 @@ test('tool registry is the shared source for schemas, execution, compaction, sco
     handlers: { list_files: async (args, context) => { invocation = { args, context }; return { ok: true, data: [] } } }
   })
   const descriptions = registry.describe()
-  assert.equal(descriptions.length, 34)
+  assert.equal(descriptions.length, builtinDefinitions().length)
   assert.ok(descriptions.some(item => item.name === 'read_docx'))
   assert.ok(descriptions.some(item => item.name === 'set_analysis_matrix'))
   assert.equal(new Set(descriptions.map(item => item.name)).size, descriptions.length)
@@ -1534,6 +1658,55 @@ test('context compiler failure does not silently attach work to the old goal', a
   } finally { global.fetch = originalFetch }
 })
 
+test('context compiler retries a strict intranet gateway with a minimal user-only request', async () => {
+  const originalFetch = global.fetch
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    bodies.push(body)
+    if (bodies.length < 3) return { ok: false, status: 400 }
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ action: 'new_goal', goalSummary: '检查项目', taskTitle: '检查代码', taskType: 'review', constraints: [], acceptanceCriteria: [], relevantTaskIds: [], reason: 'new request', confidence: 0.9 }) } }] }) }
+  }
+  try {
+    const compiler = createContextCompiler({
+      getSettings: () => ({ baseUrl: 'http://strict-gateway.test/v1', authMode: 'intranet', model: 'strict-model' }),
+      getTaskState: () => ({ goal: null, plan: [], history: [], projectProfiles: {} }),
+      recallMemory: async () => [], listSkills: async () => [], logger: { log: async () => {} }
+    })
+    const decision = await compiler.classify('检查代码')
+    assert.equal(decision.action, 'new_goal')
+    assert.deepEqual(bodies[0].messages.map(item => item.role), ['system', 'user'])
+    assert.deepEqual(bodies[0].response_format, { type: 'json_object' })
+    assert.equal(bodies[1].response_format, undefined)
+    assert.deepEqual(bodies[1].messages.map(item => item.role), ['system', 'user'])
+    assert.equal(bodies[2].temperature, undefined)
+    assert.deepEqual(bodies[2].messages.map(item => item.role), ['user'])
+
+    bodies.length = 0
+    await compiler.classify('再检查一次')
+    assert.equal(bodies.length, 1)
+    assert.deepEqual(bodies[0].messages.map(item => item.role), ['user'])
+    assert.equal(bodies[0].temperature, undefined)
+  } finally { global.fetch = originalFetch }
+})
+
+test('context compiler degrades locally after an incompatible gateway rejects every request shape', async () => {
+  const originalFetch = global.fetch
+  global.fetch = async () => ({ ok: false, status: 422 })
+  const events = []
+  try {
+    const compiler = createContextCompiler({
+      getSettings: () => ({ baseUrl: 'http://broken-gateway.test/v1', authMode: 'intranet', model: 'broken-model' }),
+      getTaskState: () => ({ goal: { id: 'goal', summary: '修复项目' }, plan: [], history: [], projectProfiles: {} }),
+      recallMemory: async () => [], listSkills: async () => [], logger: { log: async (...args) => events.push(args) }
+    })
+    const decision = await compiler.classify('继续检查接口')
+    assert.equal(decision.action, 'continue_goal')
+    assert.equal(decision.reason, 'local_compatibility_fallback')
+    assert.ok(events.some(([, event]) => event === 'compiler_local_fallback'))
+  } finally { global.fetch = originalFetch }
+})
+
 test('context build filters tool records and propagates cancellation to memory recall', async () => {
   const controller = new AbortController()
   const compiler = createContextCompiler({
@@ -1895,9 +2068,12 @@ test('agent consumes SSE deltas and emits text and tool events', async () => {
   const encoder = new TextEncoder()
   const streamResponse = chunks => ({ ok: true, status: 200, headers: { get: name => name.toLowerCase() === 'content-type' ? 'text/event-stream' : null }, body: new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close() } }) })
   let call = 0
-  global.fetch = async () => {
+  const requestBodies = []
+  global.fetch = async (_url, options) => {
     call++
+    requestBodies.push(JSON.parse(options.body))
     if (call === 1) return streamResponse([
+      'data: {"choices":[{"delta":{"reasoning_content":"inspect files"}}]}\n\n',
       'data: {"choices":[{"delta":{"content":"checking "}}]}\n\n',
       'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tool-1","function":{"name":"list_files","arguments":"{\\"rootId\\":\\"root\\"}"}}]}}]}\n\n',
       'data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}\n\n', 'data: [DONE]\n\n'
@@ -1911,9 +2087,35 @@ test('agent consumes SSE deltas and emits text and tool events', async () => {
     const response = await agent.ask({ message: 'do work', activeRootId: 'root', compiledContext, runId: 'run', onEvent: event => events.push(event) })
     assert.equal(response.answer, 'finished')
     assert.deepEqual(response.usage, { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 })
+    assert.equal(requestBodies[1].messages.find(message => message.role === 'assistant').reasoning_content, 'inspect files')
     assert.equal(events.filter(event => event.type === 'assistant_delta').map(event => event.delta).join(''), 'checking finished')
     assert.ok(events.some(event => event.type === 'tool_started' && event.tool.name === 'list_files'))
     assert.ok(events.some(event => event.type === 'tool_finished' && event.tool.result.ok))
+  } finally { global.fetch = originalFetch }
+})
+
+test('agent progressively removes optional OpenAI fields rejected by an intranet gateway', async () => {
+  const originalFetch = global.fetch
+  const bodies = []
+  global.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    bodies.push(body)
+    if (['stream_options', 'tool_choice', 'temperature', 'stream'].some(field => Object.prototype.hasOwnProperty.call(body, field))) return { ok: false, status: 400 }
+    return { ok: true, status: 200, json: async () => ({ result: { choices: [{ text: '兼容模式可用。' }] } }) }
+  }
+  try {
+    const agent = createReadOnlyAgent({
+      getRoots: () => [{ id: 'root', label: 'Root', kind: 'project', path: 'D:/project' }],
+      listDirectory: async () => ({}), readFile: async () => ({}), searchText: async () => ({}), writeFile: async () => ({}), proposeCommand: async () => ({}), getCommands: () => [], readSkill: async () => null,
+      getSettings: () => ({ authMode: 'intranet', baseUrl: 'http://strict-agent.test/v1', model: 'strict-agent-model', maxToolRounds: 2 }), logger: { log: async () => {} }
+    })
+    const compiledContext = { goal: { summary: '测试兼容模式', constraints: [] }, currentTask: { id: 'task', title: '回答问题', type: 'question' }, activeTasks: [], relevantCompletedTasks: [], recentConversation: [], activeProfile: null, projectNotes: [], memories: [], enabledSkills: [] }
+    const response = await agent.ask({ message: '你好', activeRootId: 'root', compiledContext, runId: 'run', taskId: 'task', onEvent: () => {} })
+    assert.equal(response.answer, '兼容模式可用。')
+    assert.equal(bodies.length, 5)
+    assert.ok(Array.isArray(bodies.at(-1).tools))
+    assert.equal(bodies.at(-1).stream, undefined)
+    assert.equal(bodies.at(-1).temperature, undefined)
   } finally { global.fetch = originalFetch }
 })
 
@@ -2334,7 +2536,7 @@ test('streaming Core run resumes after command approval and returns stdout to th
     assert.equal(rootsAfterDetach.data.some(root => root.id === resourcePayload.data.id), false)
     const registeredTools = await fetch(`${coreOrigin}/api/v1/tools`, { headers }).then(response => response.json())
     assert.equal(registeredTools.ok, true)
-    assert.equal(registeredTools.data.length, 38)
+    assert.equal(registeredTools.data.length, builtinDefinitions().length + 4)
     assert.equal(registeredTools.data.filter(tool => tool.source === 'connector:batweb').length, 4)
     assert.equal(registeredTools.data.find(tool => tool.name === 'write_file').scope, 'active_project')
     const searchPayload = await fetch(`${coreOrigin}/api/v1/workspace/search-text`, { method: 'POST', headers, body: JSON.stringify({ rootId, query: 'DASHOU_SECRET_MARKER' }) }).then(response => response.json())

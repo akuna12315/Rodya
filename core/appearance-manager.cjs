@@ -4,6 +4,7 @@ const path = require('node:path')
 const { ensurePrivateDirectory, writePrivateFile } = require('./secure-storage.cjs')
 
 const MAX_WALLPAPER_BYTES = 100 * 1024 * 1024
+const BUILTIN_WALLPAPER_ID = 'builtin:rodya-winter'
 const FORMATS = new Map([
   ['image/jpeg', { extension: '.jpg', type: 'image' }],
   ['image/png', { extension: '.png', type: 'image' }],
@@ -14,8 +15,8 @@ const FORMATS = new Map([
 ])
 
 const DEFAULT_APPEARANCE = Object.freeze({
-  type: 'default',
-  assetId: '',
+  type: 'image',
+  assetId: BUILTIN_WALLPAPER_ID,
   fit: 'cover',
   position: 'center',
   filter: { blur: 0, brightness: 100, contrast: 100, saturation: 100 },
@@ -33,7 +34,7 @@ function normalizeConfig(input = {}) {
   const defaults = DEFAULT_APPEARANCE
   return {
     type: ['default', 'image', 'video'].includes(input.type) ? input.type : defaults.type,
-    assetId: typeof input.assetId === 'string' ? input.assetId.slice(0, 100) : '',
+    assetId: typeof input.assetId === 'string' ? input.assetId.slice(0, 100) : defaults.assetId,
     fit: ['cover', 'contain', 'fill', 'none'].includes(input.fit) ? input.fit : defaults.fit,
     position: ['center', 'top', 'bottom', 'left', 'right'].includes(input.position) ? input.position : defaults.position,
     filter: {
@@ -151,4 +152,4 @@ function createAppearanceManager({ filePath, wallpapersDirectory }) {
   return { load, snapshot, update, addAsset, removeAsset, resolveAsset, normalizeConfig, maxBytes: MAX_WALLPAPER_BYTES }
 }
 
-module.exports = { createAppearanceManager, normalizeAppearanceConfig: normalizeConfig, DEFAULT_APPEARANCE, MAX_WALLPAPER_BYTES }
+module.exports = { createAppearanceManager, normalizeAppearanceConfig: normalizeConfig, DEFAULT_APPEARANCE, BUILTIN_WALLPAPER_ID, MAX_WALLPAPER_BYTES }

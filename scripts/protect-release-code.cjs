@@ -43,7 +43,10 @@ async function obfuscateJavaScript(files) {
       renameGlobals: true,
       stringArray: true,
       stringArrayEncoding: ['base64'],
-      stringArrayThreshold: 0.75,
+      // Release verification must be deterministic: leaving a random 25% of
+      // string literals in plaintext made protected builds occasionally leak
+      // recognizable implementation markers and made the test flaky.
+      stringArrayThreshold: 1,
       rotateStringArray: true,
       shuffleStringArray: true,
       splitStrings: false,

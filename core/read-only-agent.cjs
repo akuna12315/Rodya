@@ -1,17 +1,47 @@
 const DEFAULT_MAX_ROUNDS = 20
 const { fetchWithTimeout } = require('./fetch-with-timeout.cjs')
 const { modelEndpoint, modelHeaders, isModelConfigured, modelConfigurationMessage } = require('./model-connection.cjs')
+const { assistantMessage, responseUsage, responseRoot, textContent } = require('./model-response.cjs')
 const { createProtocolStreamFilter, normalizeAssistantProtocol } = require('./tool-protocol.cjs')
 const { createToolRegistry } = require('./tool-registry.cjs')
-const AGENT_TIMEOUT_MS = Math.max(1000, Number(process.env.DASHOU_AGENT_TIMEOUT_MS) || 120_000)
+const { modelLimits, modelTimeoutMs } = require('./model-limits.cjs')
 const TOOL_TIMEOUT_MS = Math.max(1000, Number(process.env.DASHOU_TOOL_TIMEOUT_MS) || 60_000)
 const MAX_TOOL_CALLS_PER_ROUND = Math.max(1, Math.min(Number(process.env.DASHOU_MAX_TOOL_CALLS_PER_ROUND) || 16, 64))
-const MAX_CONTEXT_TOKENS = Math.max(16_000, Number(process.env.DASHOU_MAX_CONTEXT_TOKENS) || 256_000)
 const RESERVED_OUTPUT_TOKENS = Math.min(32_000, Math.max(4_000, Number(process.env.DASHOU_RESERVED_OUTPUT_TOKENS) || 16_000))
 const MAX_TOOL_RESULT_CHARS = 10 * 1024
 const MAX_TOOL_ARGUMENT_CHARS = 16 * 1024
 const TOOL_SCHEMA_RESERVE_TOKENS = 8_000
 const STREAM_OPTIONS_UNSUPPORTED = new Set()
+const TOOL_CHOICE_UNSUPPORTED = new Set()
+const TEMPERATURE_UNSUPPORTED = new Set()
+const STREAM_FIELD_UNSUPPORTED = new Set()
+
+function rememberCompatibility(capabilityKey, removed) {
+  if (removed.has('stream_options')) STREAM_OPTIONS_UNSUPPORTED.add(capabilityKey)
+  if (removed.has('tool_choice')) TOOL_CHOICE_UNSUPPORTED.add(capabilityKey)
+  if (removed.has('temperature')) TEMPERATURE_UNSUPPORTED.add(capabilityKey)
+  if (removed.has('stream')) STREAM_FIELD_UNSUPPORTED.add(capabilityKey)
+}
+
+async function fetchAgentCompatible({ endpoint, headers, body, signal, timeoutMs, label, logger, runId, round, consume }) {
+  let candidate = { ...body }
+  const removed = new Set()
+  let response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(candidate), signal }, timeoutMs, label, consume)
+  if (response.status !== 400) return response
+  for (const field of ['stream_options', 'tool_choice', 'temperature', 'stream']) {
+    if (!Object.prototype.hasOwnProperty.call(candidate, field)) continue
+    delete candidate[field]
+    removed.add(field)
+    await response.body?.cancel?.()
+    await logger?.log('model', 'agent_compatibility_retry', { round, removedField: field }, { runId, level: 'warning' })
+    response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(candidate), signal }, timeoutMs, `${label}（移除 ${field}）`, consume)
+    if (response.status !== 400) {
+      if (response.ok) rememberCompatibility(`${endpoint}|${body.model}`, removed)
+      return response
+    }
+  }
+  return response
+}
 
 function boundedPreview(serialized, maxChars, metadata = {}) {
   let previewLength = Math.max(256, Math.floor(maxChars / 2))
@@ -72,7 +102,7 @@ function groupConversation(messages) {
   return groups
 }
 
-function compileMessages(messages) {
+function compileMessages(messages, settings = {}) {
   let normalized = messages.map(message => {
     if (message.role === 'tool') {
       const content = String(message.content || '')
@@ -82,11 +112,21 @@ function compileMessages(messages) {
     return { ...message }
   })
   normalized = compactOlderGroups(normalized)
-  const budget = Math.max(8_000, MAX_CONTEXT_TOKENS - RESERVED_OUTPUT_TOKENS - TOOL_SCHEMA_RESERVE_TOKENS)
+  // Strict chat templates allow system instructions only at the beginning.
+  const systems = normalized.filter(message => message.role === 'system')
+  normalized = [
+    ...(systems.length ? [{ role: 'system', content: systems.map(message => String(message.content || '')).join('\n\n') }] : []),
+    ...normalized.filter(message => message.role !== 'system')
+  ]
+  const { maxContextTokens } = modelLimits(settings)
+  const outputReserve = Math.min(RESERVED_OUTPUT_TOKENS, Math.floor(maxContextTokens / 8))
+  const schemaReserve = Number.isFinite(settings.toolSchemaTokens) ? Math.max(0, settings.toolSchemaTokens) : TOOL_SCHEMA_RESERVE_TOKENS
+  const budget = maxContextTokens - outputReserve - schemaReserve
   const totalTokens = normalized.reduce((sum, message) => sum + estimateTokens(message), 0)
   if (totalTokens <= budget) return { messages: normalized, estimatedTokens: totalTokens, droppedGroups: 0 }
   const base = normalized.slice(0, 2)
   const baseTokens = base.reduce((sum, message) => sum + estimateTokens(message), 0)
+  if (baseTokens + 500 > budget) throw Object.assign(new Error('当前系统上下文和用户输入超过配置的上下文预算，请提高设置中的上下文上限或缩小当前任务输入。'), { code: 'CONTEXT_BUDGET_EXCEEDED' })
   let remaining = Math.max(0, budget - baseTokens - 500)
   const kept = []
   const groups = groupConversation(normalized)
@@ -97,6 +137,7 @@ function compileMessages(messages) {
     remaining -= cost
   }
   const keptGroupCount = groupConversation([...base, ...kept]).length
+  if (groups.length && !keptGroupCount) throw Object.assign(new Error('配置的上下文预算无法容纳最近一轮工具反馈，请提高上下文上限或减少工具输出；不会在丢失执行反馈的情况下继续。'), { code: 'CONTEXT_BUDGET_EXCEEDED' })
   const droppedGroups = Math.max(0, groups.length - keptGroupCount)
   if (droppedGroups && base[0]?.role === 'system') base[0].content += `\n\n上下文编译器已省略 ${droppedGroups} 组较早的工具交互；保留的近期工具结果优先级更高。`
   return { messages: [...base, ...kept], estimatedTokens: [...base, ...kept].reduce((sum, message) => sum + estimateTokens(message), 0), droppedGroups }
@@ -124,19 +165,32 @@ function mergeToolDelta(toolCalls, delta) {
   if (delta.function?.arguments) target.function.arguments += delta.function.arguments
 }
 
+function conversationAssistantMessage(assistant) {
+  return {
+    role: 'assistant',
+    content: assistant.content || null,
+    ...(assistant.tool_calls?.length ? { tool_calls: assistant.tool_calls } : {}),
+    ...(assistant.reasoning_content != null ? { reasoning_content: assistant.reasoning_content } : {}),
+    ...(assistant.reasoning != null ? { reasoning: assistant.reasoning } : {})
+  }
+}
+
 async function readChatCompletion(response, onTextDelta) {
   const contentType = response.headers?.get?.('content-type') || ''
   if (!contentType.includes('text/event-stream') || !response.body) {
     const payload = await response.json()
-    const normalized = normalizeAssistantProtocol(payload.choices?.[0]?.message)
+    const normalized = normalizeAssistantProtocol(assistantMessage(payload))
     if (normalized.assistant?.content && onTextDelta) onTextDelta(normalized.assistant.content)
-    return { assistant: normalized.assistant, usage: payload.usage || null, protocol: normalized.protocol }
+    return { assistant: normalized.assistant, usage: responseUsage(payload), protocol: normalized.protocol }
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let content = ''
+  let reasoningContent = ''
+  let reasoning = ''
   let usage = null
+  let streamError = null
   const toolCalls = []
   const textFilter = createProtocolStreamFilter(onTextDelta)
   function processLine(line) {
@@ -145,10 +199,21 @@ async function readChatCompletion(response, onTextDelta) {
     if (!data || data === '[DONE]') return
     let payload
     try { payload = JSON.parse(data) } catch { return }
-    if (payload.usage) usage = payload.usage
-    const delta = payload.choices?.[0]?.delta
+    if (payload?.error) {
+      const message = textContent(payload.error?.message ?? payload.error) || '模型流式响应返回错误。'
+      streamError = Object.assign(new Error(message), { code: payload.error?.code || 'MODEL_STREAM_ERROR' })
+      return
+    }
+    const root = responseRoot(payload)
+    if (root.usage || payload.usage) usage = root.usage || payload.usage
+    const delta = root.choices?.[0]?.delta
     if (!delta) return
-    if (delta.content) { content += delta.content; textFilter.push(delta.content) }
+    const contentDelta = textContent(delta.content)
+    const reasoningContentDelta = textContent(delta.reasoning_content)
+    const reasoningDelta = textContent(delta.reasoning)
+    if (contentDelta) { content += contentDelta; textFilter.push(contentDelta) }
+    if (reasoningContentDelta) reasoningContent += reasoningContentDelta
+    if (reasoningDelta) reasoning += reasoningDelta
     for (const toolDelta of delta.tool_calls || []) mergeToolDelta(toolCalls, toolDelta)
   }
   while (true) {
@@ -161,8 +226,20 @@ async function readChatCompletion(response, onTextDelta) {
   }
   if (buffer) processLine(buffer)
   textFilter.finish()
-  const normalized = normalizeAssistantProtocol({ role: 'assistant', content: content || null, ...(toolCalls.length ? { tool_calls: toolCalls.filter(Boolean) } : {}) })
+  if (streamError) throw streamError
+  const normalized = normalizeAssistantProtocol({
+    role: 'assistant',
+    content: content || null,
+    ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(toolCalls.length ? { tool_calls: toolCalls.filter(Boolean) } : {})
+  })
   return { assistant: normalized.assistant, usage, protocol: normalized.protocol }
+}
+
+async function completionResponse(response, onTextDelta) {
+  if (!response.ok) return response
+  return { ok: true, status: response.status, completion: await readChatCompletion(response, onTextDelta) }
 }
 
 function createReadOnlyAgent({ toolRegistry = null, planLedger = null, getRoots, listDirectory, readFile, searchText, writeFile, proposeCommand, getCommands, getGitStatus, getGitDiff, createGitCheckpoint, createDocument, writeDocumentSection, updateDocumentOutline, reopenDocument, getDocument, finalizeDocument, exportDocumentWord, getDocumentTemplates, requestUserInput, requestToolApproval = async () => ({ approved: false }), readSkill, getSettings, isOracleConfigured = () => false, getOracleConnections = () => [], logger, runHooks = async () => ({ ok: true, executions: [] }), evaluateToolPolicy = async () => ({ decision: 'allow', risk: 'low', reason: 'No policy engine configured.' }) }) {
@@ -383,26 +460,24 @@ function createReadOnlyAgent({ toolRegistry = null, planLedger = null, getRoots,
       throwIfAborted(signal)
       if (Date.now() - startedAt >= maxRunMs) { stopReason = 'time_limit'; break }
       modelRounds += 1
-      const compiledMessages = compileMessages(messages)
-      await logger.log('context', 'agent_messages_compiled', { round: round + 1, estimatedTokens: compiledMessages.estimatedTokens, droppedGroups: compiledMessages.droppedGroups, limit: MAX_CONTEXT_TOKENS, reserve: RESERVED_OUTPUT_TOKENS }, { runId })
+      const compiledMessages = compileMessages(messages, { ...settings, toolSchemaTokens: estimateTokens(toolSchemas) })
+      await logger.log('context', 'agent_messages_compiled', { round: round + 1, estimatedTokens: compiledMessages.estimatedTokens, droppedGroups: compiledMessages.droppedGroups, limit: modelLimits(settings).maxContextTokens, reserve: Math.min(RESERVED_OUTPUT_TOKENS, Math.floor(modelLimits(settings).maxContextTokens / 8)) }, { runId })
       await logger.log('model', 'agent_request', { model: settings.model, round: round + 1, messageCount: messages.length, toolCount: toolSchemas.length }, { runId })
       const endpoint = modelEndpoint(settings)
       const headers = modelHeaders(settings)
       const capabilityKey = `${endpoint}|${settings.model}`
-      const requestBody = { model: settings.model, messages: compiledMessages.messages, tools: toolSchemas, tool_choice: 'auto', temperature: 0.2, stream: Boolean(onEvent), ...(onEvent && !STREAM_OPTIONS_UNSUPPORTED.has(capabilityKey) ? { stream_options: { include_usage: true } } : {}) }
+      const requestBody = {
+        model: settings.model,
+        messages: compiledMessages.messages,
+        tools: toolSchemas,
+        ...(!TOOL_CHOICE_UNSUPPORTED.has(capabilityKey) ? { tool_choice: 'auto' } : {}),
+        ...(!TEMPERATURE_UNSUPPORTED.has(capabilityKey) ? { temperature: 0.2 } : {}),
+        ...(!STREAM_FIELD_UNSUPPORTED.has(capabilityKey) ? { stream: Boolean(onEvent) } : {}),
+        ...(onEvent && !STREAM_FIELD_UNSUPPORTED.has(capabilityKey) && !STREAM_OPTIONS_UNSUPPORTED.has(capabilityKey) ? { stream_options: { include_usage: true } } : {})
+      }
       const beforeModelHook = await runHooks('model.before', { rootId: activeRootId, runId, taskId, round: round + 1 })
       if (!beforeModelHook.ok) throw Object.assign(new Error(beforeModelHook.error.message), { code: beforeModelHook.error.code })
-      let response = await fetchWithTimeout(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody), signal
-      }, AGENT_TIMEOUT_MS, `Agent 第 ${round + 1} 轮请求`)
-      if (onEvent && response.status === 400) {
-        const { stream_options, ...compatibleBody } = requestBody
-        await logger.log('model', 'agent_stream_compatibility_retry', { round: round + 1, reason: 'stream_options rejected' }, { runId, level: 'warning' })
-        response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(compatibleBody), signal }, AGENT_TIMEOUT_MS, `Agent 第 ${round + 1} 轮兼容请求`)
-        if (response.ok) STREAM_OPTIONS_UNSUPPORTED.add(capabilityKey)
-      }
+      const response = await fetchAgentCompatible({ endpoint, headers, body: requestBody, signal, timeoutMs: modelTimeoutMs(settings, 'DASHOU_AGENT_TIMEOUT_MS'), label: `Agent 第 ${round + 1} 轮请求`, logger, runId, round: round + 1, consume: response => completionResponse(response, delta => onEvent?.({ type: 'assistant_delta', delta })) })
       if (!response.ok) {
         const text = await response.text().catch(() => '')
         let errorMessage = `模型请求失败 (${response.status})`
@@ -411,14 +486,14 @@ function createReadOnlyAgent({ toolRegistry = null, planLedger = null, getRoots,
         await runHooks('model.failed', { rootId: activeRootId, runId, taskId, round: round + 1, status: response.status })
         throw new Error(errorMessage)
       }
-      const completion = await readChatCompletion(response, delta => onEvent?.({ type: 'assistant_delta', delta }))
+      const completion = response.completion
       const assistant = completion.assistant
       if (!assistant) throw new Error('模型没有返回有效结果。')
       if (completion.protocol) await logger.log('model', completion.protocol.malformed ? 'tool_protocol_rejected' : 'tool_protocol_normalized', completion.protocol, { runId, level: completion.protocol.malformed ? 'warning' : 'info' })
       accumulateUsage(usage, completion.usage)
       await logger.log('model', 'agent_response', { round: round + 1, usage: completion.usage || null, toolCalls: (assistant.tool_calls || []).map(call => call.function?.name), hasText: Boolean(assistant.content) }, { runId })
       await runHooks('model.after', { rootId: activeRootId, runId, taskId, round: round + 1, toolCallCount: (assistant.tool_calls || []).length })
-      messages.push({ role: 'assistant', content: assistant.content || null, tool_calls: assistant.tool_calls })
+      messages.push(conversationAssistantMessage(assistant))
       if (completion.protocol?.malformed) {
         messages.push({ role: 'system', content: '上一条回复包含残缺的工具调用协议，未执行任何工具。请重新使用标准 tool_calls 或完整 DSML 工具协议；不要把协议文本作为普通回答。' })
         onEvent?.({ type: 'protocol_retry', protocol: completion.protocol, round: round + 1 })
@@ -492,21 +567,18 @@ function createReadOnlyAgent({ toolRegistry = null, planLedger = null, getRoots,
     const finalEndpoint = modelEndpoint(settings)
     const finalHeaders = modelHeaders(settings)
     throwIfAborted(signal)
-    const finalCompiledMessages = compileMessages(messages)
+    const finalCompiledMessages = compileMessages(messages, { ...settings, toolSchemaTokens: 0 })
     const finalCapabilityKey = `${finalEndpoint}|${settings.model}`
-    const finalBody = { model: settings.model, messages: finalCompiledMessages.messages, temperature: 0.2, stream: Boolean(onEvent), ...(onEvent && !STREAM_OPTIONS_UNSUPPORTED.has(finalCapabilityKey) ? { stream_options: { include_usage: true } } : {}) }
-    let finalResponse = await fetchWithTimeout(finalEndpoint, {
-      method: 'POST',
-      headers: finalHeaders,
-      body: JSON.stringify(finalBody), signal
-    }, AGENT_TIMEOUT_MS, 'Agent 最终总结请求')
-    if (onEvent && finalResponse.status === 400) {
-      const { stream_options, ...compatibleFinalBody } = finalBody
-      finalResponse = await fetchWithTimeout(finalEndpoint, { method: 'POST', headers: finalHeaders, body: JSON.stringify(compatibleFinalBody), signal }, AGENT_TIMEOUT_MS, 'Agent 最终兼容请求')
-      if (finalResponse.ok) STREAM_OPTIONS_UNSUPPORTED.add(finalCapabilityKey)
+    const finalBody = {
+      model: settings.model,
+      messages: finalCompiledMessages.messages,
+      ...(!TEMPERATURE_UNSUPPORTED.has(finalCapabilityKey) ? { temperature: 0.2 } : {}),
+      ...(!STREAM_FIELD_UNSUPPORTED.has(finalCapabilityKey) ? { stream: Boolean(onEvent) } : {}),
+      ...(onEvent && !STREAM_FIELD_UNSUPPORTED.has(finalCapabilityKey) && !STREAM_OPTIONS_UNSUPPORTED.has(finalCapabilityKey) ? { stream_options: { include_usage: true } } : {})
     }
+    const finalResponse = await fetchAgentCompatible({ endpoint: finalEndpoint, headers: finalHeaders, body: finalBody, signal, timeoutMs: modelTimeoutMs(settings, 'DASHOU_AGENT_TIMEOUT_MS'), label: 'Agent 最终总结请求', logger, runId, round: modelRounds + 1, consume: response => completionResponse(response, delta => onEvent?.({ type: 'assistant_delta', delta })) })
     if (!finalResponse.ok) throw new Error(`最终总结请求失败 (${finalResponse.status})`)
-    const finalCompletion = await readChatCompletion(finalResponse, delta => onEvent?.({ type: 'assistant_delta', delta }))
+    const finalCompletion = finalResponse.completion
     const finalAssistant = finalCompletion.assistant
     if (!finalAssistant) throw new Error('模型没有返回最终总结。')
     if (finalCompletion.protocol) await logger.log('model', finalCompletion.protocol.malformed ? 'tool_protocol_rejected' : 'tool_protocol_ignored_in_final_summary', finalCompletion.protocol, { runId, level: 'warning' })
@@ -530,4 +602,4 @@ function createReadOnlyAgent({ toolRegistry = null, planLedger = null, getRoots,
   return { ask }
 }
 
-module.exports = { compileMessages, createReadOnlyAgent, estimateTokens }
+module.exports = { compileMessages, createReadOnlyAgent, estimateTokens, readChatCompletion }

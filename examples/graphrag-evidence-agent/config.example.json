@@ -1,0 +1,6 @@
+{
+  "graph": "outputs/evidence-graph.json",
+  "retrieval_hops": 3,
+  "baseline_top_k": 5,
+  "source_is_read_only": true
+}

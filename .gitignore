@@ -9,6 +9,17 @@ lerna-debug.log*
 
 node_modules
 release/
+tmp/
+output/
+.env
+.env.*
+!.env.example
+examples/*-test-analysis-demo/
+examples/graphrag-evidence-agent/outputs/*.json
+docs/paper/*.docx
+rodya-*-concept.png
+rodya-*-wallpaper.png
+rodya-faded-face-icon.png
 .cache/
 .tmp/
 .agents/

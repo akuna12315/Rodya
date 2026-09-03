@@ -9,22 +9,21 @@ const DEFAULT_DECISION = {
   reason: 'fallback',
   confidence: 0.35
 }
-const { fetchWithTimeout } = require('./fetch-with-timeout.cjs')
+const { fetchJsonWithTimeout: fetchWithTimeout } = require('./fetch-with-timeout.cjs')
+const { modelTimeoutMs } = require('./model-limits.cjs')
 const { modelEndpoint, modelHeaders } = require('./model-connection.cjs')
-const COMPILER_TIMEOUT_MS = Math.max(1000, Number(process.env.DASHOU_COMPILER_TIMEOUT_MS) || 30_000)
+const { assistantMessage, responseUsage } = require('./model-response.cjs')
+const { extractJson } = require('./json-response.cjs')
 const RESPONSE_FORMAT_UNSUPPORTED = new Set()
+const COMPILER_MINIMAL_BODY_REQUIRED = new Set()
 
 function compact(value, max) { return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max) }
 function throwIfAborted(signal) { if (signal?.aborted) { const error = new Error('Agent 运行已取消。'); error.code = 'ABORTED'; throw error } }
-
-function extractJson(text) {
-  const cleaned = String(text || '').replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
-  try { return JSON.parse(cleaned) } catch {}
-  const start = cleaned.indexOf('{')
-  const end = cleaned.lastIndexOf('}')
-  if (start >= 0 && end > start) { try { return JSON.parse(cleaned.slice(start, end + 1)) } catch {} }
-  return null
+function compilerJson(payload) {
+  const message = assistantMessage(payload)
+  return extractJson(message?.content) || extractJson(message?.reasoning_content) || extractJson(message?.reasoning)
 }
+
 function inferTaskType(message) {
   const value = String(message || '')
   if (/文档|报告|手册|方案书|word|docx/i.test(value)) return 'document'
@@ -48,6 +47,21 @@ function fastDecision(message, currentGoal) {
   const clearContinuation = /^(继续|继续吧|开始|开始吧|可以|可以了|好的|好吧|行|行了|下一步|修复|修复一下|改进|改进一下|测试|测试一下|运行|运行一下|执行|执行吧)[。！!？?~～\s]*$/i.test(value)
   if (!explicitNew && clearContinuation) return normalizeDecision({ action: 'continue_goal', goalSummary: currentGoal.summary, taskTitle: value, taskType: inferTaskType(value), reason: 'deterministic_clear_continuation', confidence: 0.96 }, value, currentGoal, false)
   return null
+}
+
+function localFallbackDecision(message, currentGoal) {
+  const value = String(message || '').trim()
+  const explicitNew = /新目标|新的目标|新任务|另一个项目|另外一个项目|换个项目|换个话题|与之前无关|重新开始一个|全新的/i.test(value)
+  const durableNote = /^(记住|注意|以后|偏好|我(?:更)?喜欢|不要再|默认)/i.test(value)
+  const action = durableNote ? 'note_only' : (!currentGoal || explicitNew ? 'new_goal' : 'continue_goal')
+  return normalizeDecision({
+    action,
+    goalSummary: action === 'new_goal' ? value : currentGoal?.summary,
+    taskTitle: value,
+    taskType: durableNote ? 'preference' : inferTaskType(value),
+    reason: 'local_compatibility_fallback',
+    confidence: 0.45
+  }, value, currentGoal, false)
 }
 
 function normalizeDecision(raw, message, currentGoal, forceNewGoal) {
@@ -77,14 +91,17 @@ function createContextCompiler({ getSettings, getTaskState, recallMemory, listSk
       return deterministic
     }
     const settings = getSettings()
+    const COMPILER_TIMEOUT_MS = modelTimeoutMs(settings, 'DASHOU_COMPILER_TIMEOUT_MS')
     const recentTasks = state.plan.slice(-8).map(task => ({ id: task.id, title: task.title, status: task.status }))
     const recentConversation = state.history.filter(item => ['user', 'assistant'].includes(item.role) && String(item.content || '').trim()).slice(-6).map(item => ({ role: item.role, content: compact(item.content, 400) }))
-    const prompt = [
+    const instructions = [
       'You are the intent compiler for a coding agent. Classify the newest user message against the current goal.',
       'Return one JSON object only. Never answer the user and never call tools.',
       'action: new_goal when the user changes the intended outcome; continue_goal when it advances, tests, clarifies, or follows up on the current goal; note_only for a durable preference/fact that does not replace the goal.',
       'Use taskType=document when the requested outcome is a technical document, report, manual, proposal, design document, or other structured long-form writing.',
-      'Required keys: action, goalSummary, taskTitle, taskType, constraints, acceptanceCriteria, relevantTaskIds, reason, confidence.',
+      'Required keys: action, goalSummary, taskTitle, taskType, constraints, acceptanceCriteria, relevantTaskIds, reason, confidence.'
+    ].join('\n')
+    const contextPrompt = [
       `Current goal: ${JSON.stringify(state.goal)}`,
       `Recent tasks: ${JSON.stringify(recentTasks)}`,
       `Recent conversation: ${JSON.stringify(recentConversation)}`,
@@ -95,22 +112,42 @@ function createContextCompiler({ getSettings, getTaskState, recallMemory, listSk
       await logger.log('model', 'compiler_request', { model: settings.model, currentGoalId: state.goal?.id || null }, { runId })
       const endpoint = modelEndpoint(settings)
       const headers = modelHeaders(settings)
-      const baseBody = { model: settings.model, messages: [{ role: 'system', content: prompt }], temperature: 0 }
       const capabilityKey = `${endpoint}|${settings.model}`
-      let response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(RESPONSE_FORMAT_UNSUPPORTED.has(capabilityKey) ? baseBody : { ...baseBody, response_format: { type: 'json_object' } }), signal }, COMPILER_TIMEOUT_MS, 'Context Compiler 请求')
-      if (response.status === 400 && !RESPONSE_FORMAT_UNSUPPORTED.has(capabilityKey)) {
+      const standardBody = { model: settings.model, messages: [{ role: 'system', content: instructions }, { role: 'user', content: contextPrompt }], temperature: 0 }
+      const minimalBody = { model: settings.model, messages: [{ role: 'user', content: `${instructions}\n\n${contextPrompt}` }] }
+      const useMinimalBody = COMPILER_MINIMAL_BODY_REQUIRED.has(capabilityKey)
+      const useResponseFormat = !useMinimalBody && !RESPONSE_FORMAT_UNSUPPORTED.has(capabilityKey)
+      let response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(useMinimalBody ? minimalBody : useResponseFormat ? { ...standardBody, response_format: { type: 'json_object' } } : standardBody), signal }, COMPILER_TIMEOUT_MS, 'Context Compiler 请求')
+      if (response.status === 400 && useResponseFormat) {
         await logger.log('model', 'compiler_compatibility_retry', { reason: 'response_format rejected' }, { runId, level: 'warning' })
-        response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(baseBody), signal }, COMPILER_TIMEOUT_MS, 'Context Compiler 兼容请求')
+        response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(standardBody), signal }, COMPILER_TIMEOUT_MS, 'Context Compiler 兼容请求')
         if (response.ok) RESPONSE_FORMAT_UNSUPPORTED.add(capabilityKey)
       }
-      if (!response.ok) throw new Error(`compiler model request failed (${response.status})`)
+      if (response.status === 400 && !useMinimalBody) {
+        await logger.log('model', 'compiler_compatibility_retry', { reason: 'standard request body rejected; retrying minimal user message' }, { runId, level: 'warning' })
+        response = await fetchWithTimeout(endpoint, { method: 'POST', headers, body: JSON.stringify(minimalBody), signal }, COMPILER_TIMEOUT_MS, 'Context Compiler 最小兼容请求')
+        if (response.ok) {
+          RESPONSE_FORMAT_UNSUPPORTED.add(capabilityKey)
+          COMPILER_MINIMAL_BODY_REQUIRED.add(capabilityKey)
+        }
+      }
+      if (!response.ok) {
+        const requestError = new Error(`compiler model request failed (${response.status})`)
+        requestError.status = response.status
+        throw requestError
+      }
       const payload = await response.json()
-      parsed = extractJson(payload.choices?.[0]?.message?.content)
+      parsed = compilerJson(payload)
       if (!parsed) throw new Error('compiler returned invalid JSON')
-      await logger.log('model', 'compiler_response', { decision: parsed, usage: payload.usage || null }, { runId })
+      await logger.log('model', 'compiler_response', { decision: parsed, usage: responseUsage(payload) }, { runId })
     } catch (error) {
       if (error.code === 'ABORTED') throw error
       await logger.log('model', 'compiler_failed', { error: error.message }, { runId, level: 'warning' })
+      if ([400, 404, 405, 415, 422].includes(Number(error.status))) {
+        const fallback = localFallbackDecision(message, state.goal)
+        await logger.log('context', 'compiler_local_fallback', { status: error.status, decision: fallback, reason: 'model gateway rejected all compatible compiler request shapes' }, { runId, level: 'warning' })
+        return fallback
+      }
       const compilerError = new Error(`Context Compiler 无法可靠识别当前目标：${error.message}`)
       compilerError.code = 'CONTEXT_COMPILER_FAILED'
       throw compilerError
@@ -148,4 +185,4 @@ function createContextCompiler({ getSettings, getTaskState, recallMemory, listSk
   return { classify, build }
 }
 
-module.exports = { createContextCompiler, fastDecision, inferTaskType, isIdentityQuery }
+module.exports = { createContextCompiler, fastDecision, inferTaskType, isIdentityQuery, localFallbackDecision, compilerJson }

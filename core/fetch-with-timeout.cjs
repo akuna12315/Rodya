@@ -1,4 +1,4 @@
-async function fetchWithTimeout(url, options = {}, timeoutMs = 30_000, label = 'request') {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 30_000, label = 'request', consume = response => response) {
   const controller = new AbortController()
   const externalSignal = options.signal
   let timedOut = false
@@ -7,7 +7,8 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 30_000, label = '
   else externalSignal?.addEventListener('abort', abortFromExternal, { once: true })
   const timeout = setTimeout(() => { timedOut = true; controller.abort(new Error(`${label} timed out after ${timeoutMs}ms`)) }, timeoutMs)
   try {
-    return await fetch(url, { ...options, signal: controller.signal })
+    const response = await fetch(url, { ...options, signal: controller.signal })
+    return await consume(response)
   } catch (error) {
     if (timedOut) {
       const timeoutError = new Error(`${label} 超时（${timeoutMs}ms）。`)
@@ -26,4 +27,12 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 30_000, label = '
   }
 }
 
-module.exports = { fetchWithTimeout }
+async function fetchJsonWithTimeout(url, options, timeoutMs, label) {
+  return fetchWithTimeout(url, options, timeoutMs, label, async response => {
+    if (!response.ok) { await response.body?.cancel?.(); return response }
+    const payload = await response.json()
+    return { ok: response.ok, status: response.status, json: async () => payload }
+  })
+}
+
+module.exports = { fetchWithTimeout, fetchJsonWithTimeout }

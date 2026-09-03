@@ -4,6 +4,8 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { copyRuntimeNodeDependencies } = require('./copy-runtime-node-dependencies.cjs')
 const { protectReleaseCode } = require('./protect-release-code.cjs')
+const { RELEASE_CONTENTS, verifyRuntimeFiles } = require('./release-contents.cjs')
+const { createWindowsPortable } = require('./create-windows-portable.cjs')
 
 const repository = path.resolve(__dirname, '..')
 const packageJson = require(path.join(repository, 'package.json'))
@@ -164,7 +166,7 @@ async function extractZip(archive, destination) {
 async function copyApp(legacyOracleArchive = null) {
   const appRoot = path.join(stagingDirectory, 'app')
   await fs.mkdir(appRoot, { recursive: true })
-  for (const entry of ['core', 'connectors', 'dist', 'services', 'templates', 'skills', 'report-specs', 'logo-removebg.png', 'README.md', 'LICENSE', 'NOTICE']) {
+  for (const entry of RELEASE_CONTENTS) {
     const source = path.join(repository, entry)
     if (!await exists(source)) throw new Error(`缺少发布内容：${entry}`)
     await fs.cp(source, path.join(appRoot, entry), {
@@ -173,6 +175,7 @@ async function copyApp(legacyOracleArchive = null) {
       filter: item => !['__pycache__', '.pytest_cache'].includes(path.basename(item)) && !item.endsWith('.pyc')
     })
   }
+  await verifyRuntimeFiles(appRoot, exists)
   await copyRuntimeNodeDependencies(repository, path.join(appRoot, 'node_modules'))
   if (windows7) {
     const oracleDirectory = path.join(appRoot, 'node_modules', 'oracledb')
@@ -469,6 +472,9 @@ async function main() {
   console.log(`Windows 一键安装包：${result.installer}`)
   console.log(`  SHA-256 ${result.digest}`)
   console.log(`  Authenticode ${result.signed ? '已签名并验证' : '未签名（Beta）'}`)
+  const portable = await createWindowsPortable({ stagingDirectory, outputDirectory, version, windows7 })
+  console.log(`Windows 离线便携包：${portable.archive}`)
+  console.log(`  SHA-256 ${portable.digest}`)
 }
 
 main().catch(error => {
